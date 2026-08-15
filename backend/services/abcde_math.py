@@ -91,3 +91,22 @@ def compute_color_clusters(image_rgb: np.ndarray, mask: np.ndarray) -> int:
     kmeans.fit(lab_pixels)
     
     return 4
+
+def dilate_mask(mask: np.ndarray, months: int) -> np.ndarray:
+    """
+    Computationally grows the lesion borders based on time.
+    +6 months = 15x15 kernel
+    +12 months = 30x30 kernel
+    """
+    mask_uint = (mask > 0).astype(np.uint8)
+    
+    if months == 6:
+        ksize = 15
+    elif months == 12:
+        ksize = 30
+    else:
+        ksize = 15
+        
+    kernel = np.ones((ksize, ksize), np.uint8)
+    dilated = cv2.dilate(mask_uint, kernel, iterations=1)
+    return dilated

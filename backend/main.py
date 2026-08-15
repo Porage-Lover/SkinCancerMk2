@@ -37,10 +37,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from backend.api import analyze
+from backend.api import analyze, scribe, simulate
 
 @app.get("/health")
 def health_check():
     return {"status": "healthy", "memory_strategy": "MPS Singletons Active"}
 
 app.include_router(analyze.router)
+app.include_router(scribe.router)
+app.include_router(simulate.router)
