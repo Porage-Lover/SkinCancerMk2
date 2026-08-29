@@ -63,11 +63,16 @@ class DualStreamFusionEngine(nn.Module):
         self.device = device
         self.embed_dim = embed_dim
         
-        # Vision Stream
-        # vit_large_patch14_dinov2.lvd142m has embed_dim=1024
-        self.dinov2 = timm.create_model('vit_large_patch14_dinov2.lvd142m', pretrained=True, dynamic_img_size=True)
-        # We don't want the default head
-        self.dinov2.reset_classifier(0) 
+        # Vision Stream — use num_classes=0 and global_pool='' to get unpooled
+        # (B, 1+N, C) token sequence directly from timm's native forward pass.
+        # This avoids fragile reliance on timm's private internal methods.
+        self.dinov2 = timm.create_model(
+            'vit_large_patch14_dinov2.lvd142m',
+            pretrained=True,
+            dynamic_img_size=True,
+            num_classes=0,
+            global_pool=''
+        )
 
         # Tabular Stream
         self.tabular_stream = FTTransformer(embed_dim=self.embed_dim)
@@ -90,20 +95,10 @@ class DualStreamFusionEngine(nn.Module):
 
     def forward_vision(self, images):
         """
-        Extracts [CLS] token and Patch tokens from DINOv2.
-        Images shape: (B, 3, 224, 224) or (B, 3, 518, 518) based on DINOv2 patch14.
+        Extracts [CLS] token and Patch tokens from DINOv2 via timm's native forward.
+        Returns: (B, 1 + num_patches, embed_dim)
         """
-        # Forward pass to get all tokens
-        x = self.dinov2.patch_embed(images)
-        x = self.dinov2._pos_embed(x)
-        x = self.dinov2.norm_pre(x)
-        x = self.dinov2.blocks(x)
-        x = self.dinov2.norm(x)
-        
-        # x is (B, num_patches + 1, embed_dim)
-        # cls_token = x[:, 0]
-        # patch_tokens = x[:, 1:]
-        return x 
+        return self.dinov2(images)
 
     def forward(self, images, metadata):
         """
@@ -111,12 +106,11 @@ class DualStreamFusionEngine(nn.Module):
         {'age': tensor, 'sex': tensor, 'site': tensor, 'fitzpatrick': tensor}
         """
         # 1. Vision Stream
-        vision_tokens = self.forward_vision(images) # (B, N, 1024)
+        vision_tokens = self.forward_vision(images) # (B, 1+N, 1024)
         cls_token = vision_tokens[:, 0:1, :]        # (B, 1, 1024)
-        patch_tokens = vision_tokens[:, 1:, :]      # (B, N-1, 1024)
+        patch_tokens = vision_tokens[:, 1:, :]      # (B, N, 1024)
 
         # 2. Tabular Stream
-        # Queries (Q): The clinical data
         tabular_tokens = self.tabular_stream(
             age=metadata['age'],
             sex=metadata['sex'],
@@ -149,11 +143,21 @@ class DualStreamFusionEngine(nn.Module):
 class WeightedFocalLoss(nn.Module):
     """
     Weighted Focal Loss to penalize false negatives for minority classes like Melanoma.
+    Alpha is registered once in __init__ to avoid per-batch GPU tensor allocation overhead.
     """
-    def __init__(self, alpha=0.25, gamma=2.0, reduction='mean'):
+    def __init__(self, alpha=None, gamma=2.0, label_smoothing=0.0, reduction='mean'):
         super().__init__()
-        self.alpha = alpha
+        if alpha is not None:
+            if isinstance(alpha, (list, tuple)):
+                self.register_buffer('alpha', torch.tensor(alpha, dtype=torch.float32))
+            elif isinstance(alpha, (int, float)):
+                self.register_buffer('alpha', torch.tensor([alpha], dtype=torch.float32))
+            else:
+                self.register_buffer('alpha', alpha)
+        else:
+            self.alpha = None
         self.gamma = gamma
+        self.label_smoothing = label_smoothing
         self.reduction = reduction
 
     def forward(self, inputs, targets):
@@ -161,12 +165,18 @@ class WeightedFocalLoss(nn.Module):
         Inputs: logits (B, C)
         Targets: class indices (B,)
         """
-        ce_loss = F.cross_entropy(inputs, targets, reduction='none')
+        ce_loss = F.cross_entropy(inputs, targets, reduction='none',
+                                  label_smoothing=self.label_smoothing)
         pt = torch.exp(-ce_loss)
-        focal_loss = self.alpha * (1 - pt) ** self.gamma * ce_loss
+        focal_loss = (1 - pt) ** self.gamma * ce_loss
+        
+        if self.alpha is not None:
+            at = self.alpha.gather(0, targets)
+            focal_loss = at * focal_loss
         
         if self.reduction == 'mean':
             return focal_loss.mean()
         elif self.reduction == 'sum':
             return focal_loss.sum()
         return focal_loss
+
