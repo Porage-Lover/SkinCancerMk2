@@ -72,14 +72,19 @@ class DualStreamFusionEngine(nn.Module):
         # Tabular Stream
         self.tabular_stream = FTTransformer(embed_dim=self.embed_dim)
 
-        # Cross Attention Block (Tabular Query, Vision Keys/Values)
-        self.cross_attn = nn.MultiheadAttention(embed_dim=self.embed_dim, num_heads=16, batch_first=True)
+        # Two-layer Cross Attention with residual connections
+        self.cross_attn_1 = nn.MultiheadAttention(embed_dim=self.embed_dim, num_heads=16, batch_first=True, dropout=0.1)
+        self.cross_norm_1 = nn.LayerNorm(self.embed_dim)
+        self.cross_attn_2 = nn.MultiheadAttention(embed_dim=self.embed_dim, num_heads=16, batch_first=True, dropout=0.1)
+        self.cross_norm_2 = nn.LayerNorm(self.embed_dim)
         
         # Final Classification Head
         self.classifier = nn.Sequential(
             nn.LayerNorm(self.embed_dim),
+            nn.Dropout(0.4),
             nn.Linear(self.embed_dim, 512),
             nn.GELU(),
+            nn.Dropout(0.2),
             nn.Linear(512, num_classes)
         )
 
@@ -119,18 +124,19 @@ class DualStreamFusionEngine(nn.Module):
             fitzpatrick=metadata['fitzpatrick']
         ) # (B, 4, 1024)
 
-        # 3. Cross Attention Fusion
-        # Q = Tabular, K = V = Patch Tokens
-        # This allows clinical tokens to attend to relevant visual patches
-        attn_output, attn_weights = self.cross_attn(
-            query=tabular_tokens,
-            key=patch_tokens,
-            value=patch_tokens
-        ) # (B, 4, 1024)
+        # 3. Two-layer Cross Attention Fusion with residual connections
+        attn_out_1, _ = self.cross_attn_1(
+            query=tabular_tokens, key=patch_tokens, value=patch_tokens
+        )
+        attn_out_1 = self.cross_norm_1(tabular_tokens + attn_out_1)
+
+        attn_out_2, attn_weights = self.cross_attn_2(
+            query=attn_out_1, key=patch_tokens, value=patch_tokens
+        )
+        attn_out_2 = self.cross_norm_2(attn_out_1 + attn_out_2)
         
         # Aggregate the context aware tabular tokens and vision cls token
-        # E.g., mean pool the attended tabular tokens, then add/concat with CLS
-        pooled_tabular = attn_output.mean(dim=1) # (B, 1024)
+        pooled_tabular = attn_out_2.mean(dim=1) # (B, 1024)
         
         # Combine
         fused_features = cls_token.squeeze(1) + pooled_tabular # (B, 1024)
