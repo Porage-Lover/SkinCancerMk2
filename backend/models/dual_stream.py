@@ -45,7 +45,7 @@ class FTTransformer(nn.Module):
         Returns:
             tabular_tokens: (B, 4, embed_dim)
         """
-        age_t = self.age_mlp(age.unsqueeze(1))          # (B, embed_dim)
+        age_t = self.age_mlp(age.view(-1, 1))           # (B, embed_dim)
         sex_t = self.sex_embed(sex)                     # (B, embed_dim)
         site_t = self.site_embed(site)                  # (B, embed_dim)
         fitz_t = self.fitzpatrick_embed(fitzpatrick)    # (B, embed_dim)
@@ -65,7 +65,7 @@ class DualStreamFusionEngine(nn.Module):
         
         # Vision Stream
         # vit_large_patch14_dinov2.lvd142m has embed_dim=1024
-        self.dinov2 = timm.create_model('vit_large_patch14_dinov2.lvd142m', pretrained=True)
+        self.dinov2 = timm.create_model('vit_large_patch14_dinov2.lvd142m', pretrained=True, dynamic_img_size=True)
         # We don't want the default head
         self.dinov2.reset_classifier(0) 
 
