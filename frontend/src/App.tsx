@@ -11,6 +11,7 @@ function App() {
   
   const [loading, setLoading] = useState(false);
   const [simLoading, setSimLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   
   const [result, setResult] = useState<any>(null);
   const [report, setReport] = useState<any>(null);
@@ -23,6 +24,7 @@ function App() {
       reader.onloadend = () => {
         setImage(reader.result as string);
         // Reset state on new image
+        setError(null);
         setResult(null);
         setReport(null);
         setSimulation(null);
@@ -34,6 +36,7 @@ function App() {
   const handleAnalyze = async () => {
     if (!image) return;
     setLoading(true);
+    setError(null);
     setResult(null);
     setReport(null);
     setSimulation(null);
@@ -45,9 +48,12 @@ function App() {
         body: JSON.stringify({ image_base64: image, metadata: metadata })
       });
       const data = await res.json();
+      if (!res.ok || data.status !== 'success') {
+        throw new Error(data.detail || 'Diagnostic analysis encountered an error on the server.');
+      }
       setResult(data);
 
-      if (data.status === 'success') {
+      try {
         const scribeRes = await fetch('http://localhost:8000/api/scribe', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -65,11 +71,15 @@ function App() {
         if (scribeData.status === 'success') {
           setReport(scribeData.report);
         }
+      } catch (scribeErr) {
+        console.warn('Scribe generation skipped:', scribeErr);
       }
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      console.error('Analyze error:', err);
+      setError(err.message || 'Failed to connect to diagnostic server.');
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   const handleSimulate = async () => {
@@ -87,9 +97,12 @@ function App() {
       const data = await res.json();
       if (data.status === 'success') {
         setSimulation(data.prognosis);
+      } else {
+        alert(data.detail || 'Simulation failed.');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      alert('Prognosis simulation error: ' + (err.message || 'Server error'));
     }
     setSimLoading(false);
   };
@@ -168,6 +181,15 @@ function App() {
 
         {/* Results Panel */}
         <div className="lg:col-span-8 space-y-6">
+          {error && (
+            <div className="bg-red-900/30 border border-red-500/60 text-red-200 p-4 rounded-2xl flex items-center gap-3">
+              <span className="text-2xl">⚠️</span>
+              <div>
+                <p className="font-bold text-red-300">Diagnostics Error</p>
+                <p className="text-sm text-red-200">{error}</p>
+              </div>
+            </div>
+          )}
           {result ? (
             <>
               {/* Classification Banner */}

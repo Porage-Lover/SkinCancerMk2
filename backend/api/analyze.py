@@ -88,6 +88,12 @@ async def analyze(req: AnalyzeRequest):
         fractal_dim = compute_fractal_dimension(mask)
         color_clusters = compute_color_clusters(image_resized, mask)
 
+        # Ensure all float values are strictly finite JSON compliant numbers
+        asym_clean = round(float(asymmetry), 2) if np.isfinite(asymmetry) else 0.0
+        frac_clean = round(float(fractal_dim), 2) if np.isfinite(fractal_dim) else 1.0
+        conf_clean = round(float(confidence), 3) if np.isfinite(confidence) else 0.5
+        probs_clean = [round(float(p), 3) if np.isfinite(p) else 0.0 for p in probs]
+
         # 4. Visuals
         mask_vis = (mask * 255).astype(np.uint8)
         heatmap_vis = (heatmap * 255).astype(np.uint8)
@@ -99,12 +105,12 @@ async def analyze(req: AnalyzeRequest):
             "status": "success",
             "classification": {
                 "predicted_class": pred_class,
-                "confidence_score": round(confidence, 3),
-                "logits": [round(p, 3) for p in probs]
+                "confidence_score": conf_clean,
+                "logits": probs_clean
             },
             "quantitative_xai": {
-                "asymmetry_index": round(asymmetry, 2),
-                "fractal_dimension": round(fractal_dim, 2),
+                "asymmetry_index": asym_clean,
+                "fractal_dimension": frac_clean,
                 "color_clusters": color_clusters
             },
             "visuals": {

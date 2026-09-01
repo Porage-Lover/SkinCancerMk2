@@ -1,13 +1,21 @@
 import torch
-from diffusers import StableDiffusionControlNetInpaintPipeline, ControlNetModel
 
 def get_prognosis_pipeline():
     """
     Dynamically loads the StableDiffusionControlNetInpaintPipeline and IP-Adapter.
     MUST be lazy-loaded due to 24GB unified memory limits on M4 Pro.
     """
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
-    dtype = torch.float16 if device == "mps" else torch.float32
+    from diffusers import StableDiffusionControlNetInpaintPipeline, ControlNetModel
+
+    if torch.backends.mps.is_available():
+        device = "mps"
+        dtype = torch.float16
+    elif torch.cuda.is_available():
+        device = "cuda"
+        dtype = torch.float16
+    else:
+        device = "cpu"
+        dtype = torch.float32
 
     controlnet = ControlNetModel.from_pretrained(
         "lllyasviel/control_v11p_sd15_inpaint", 

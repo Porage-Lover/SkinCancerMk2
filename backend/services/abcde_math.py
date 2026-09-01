@@ -1,6 +1,5 @@
 import cv2
 import numpy as np
-from sklearn.cluster import KMeans
 
 def compute_asymmetry_index(mask: np.ndarray) -> float:
     """
@@ -30,17 +29,20 @@ def compute_asymmetry_index(mask: np.ndarray) -> float:
     flipped_h = cv2.flip(rotated, 1)
     flipped_v = cv2.flip(rotated, 0)
 
-    total_area = np.sum(rotated)
-    if total_area == 0:
+    total_area = float(np.sum(rotated))
+    if total_area <= 0:
         return 0.0
     
-    non_overlap_h = np.sum(np.abs(rotated - flipped_h))
-    non_overlap_v = np.sum(np.abs(rotated - flipped_v))
+    non_overlap_h = float(np.sum(np.abs(rotated - flipped_h)))
+    non_overlap_v = float(np.sum(np.abs(rotated - flipped_v)))
     
-    asym_h = non_overlap_h / (2 * total_area)
-    asym_v = non_overlap_v / (2 * total_area)
+    asym_h = non_overlap_h / (2.0 * total_area)
+    asym_v = non_overlap_v / (2.0 * total_area)
     
-    return float(asym_h + asym_v) / 2.0
+    val = float(asym_h + asym_v) / 2.0
+    if np.isnan(val) or np.isinf(val):
+        return 0.0
+    return float(np.clip(val, 0.0, 1.0))
 
 def compute_fractal_dimension(mask: np.ndarray) -> float:
     """
@@ -49,31 +51,42 @@ def compute_fractal_dimension(mask: np.ndarray) -> float:
     mask = (mask > 0).astype(np.uint8)
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     if not contours:
-        return 0.0
+        return 1.0
     
     edge = np.zeros_like(mask)
     cv2.drawContours(edge, contours, -1, 1, 1)
 
     p = min(edge.shape)
-    if p == 0: return 0.0
+    if p < 4:
+        return 1.0
     n = 2**np.floor(np.log2(p))
     edge_square = edge[0:int(n), 0:int(n)]
 
     epsilons = []
     N_epsilons = []
     
-    for i in range(1, int(np.log2(n))):
+    max_k = int(np.log2(n))
+    for i in range(1, max_k):
         epsilon = 2**i
-        epsilons.append(epsilon)
-        shape = (int(n/epsilon), epsilon, int(n/epsilon), epsilon)
-        N_epsilon = np.sum(edge_square.reshape(shape).max(axis=(1, 3)))
-        N_epsilons.append(N_epsilon)
+        shape = (int(n / epsilon), epsilon, int(n / epsilon), epsilon)
+        N_epsilon = int(np.sum(edge_square.reshape(shape).max(axis=(1, 3))))
+        if N_epsilon > 0:
+            epsilons.append(epsilon)
+            N_epsilons.append(N_epsilon)
         
-    if len(N_epsilons) < 2:
-        return 0.0
+    if len(epsilons) < 2:
+        return 1.0
 
-    coeffs = np.polyfit(np.log(1.0 / np.array(epsilons)), np.log(N_epsilons), 1)
-    return float(coeffs[0])
+    try:
+        x = np.log(1.0 / np.array(epsilons, dtype=np.float64))
+        y = np.log(np.array(N_epsilons, dtype=np.float64))
+        coeffs = np.polyfit(x, y, 1)
+        val = float(coeffs[0])
+        if np.isnan(val) or np.isinf(val) or val <= 0:
+            return 1.0
+        return float(np.clip(val, 1.0, 2.0))
+    except Exception:
+        return 1.0
 
 def compute_color_clusters(image_rgb: np.ndarray, mask: np.ndarray) -> int:
     """
@@ -87,6 +100,7 @@ def compute_color_clusters(image_rgb: np.ndarray, mask: np.ndarray) -> int:
     lesion_pixels_img = lesion_pixels.reshape(1, -1, 3).astype(np.float32) / 255.0
     lab_pixels = cv2.cvtColor(lesion_pixels_img, cv2.COLOR_RGB2LAB).reshape(-1, 3)
 
+    from sklearn.cluster import KMeans
     kmeans = KMeans(n_clusters=4, random_state=42, n_init=10)
     kmeans.fit(lab_pixels)
     

@@ -18,6 +18,7 @@ build/
 *.h5
 
 # Data directories
+data/weight/
 data/weights/
 data/chroma_db/
 data/reference_docs/

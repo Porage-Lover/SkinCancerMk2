@@ -1,3 +1,4 @@
+import os
 import torch
 import logging
 
@@ -11,7 +12,12 @@ class ModelRegistry:
     """
     def __init__(self):
         # MPS Device Assignment
-        self.device = torch.device("mps") if torch.backends.mps.is_available() else torch.device("cpu")
+        if torch.backends.mps.is_available():
+            self.device = torch.device("mps")
+        elif torch.cuda.is_available():
+            self.device = torch.device("cuda")
+        else:
+            self.device = torch.device("cpu")
         logger.info(f"Initialized ModelRegistry targeting device: {self.device}")
         
         # Primary models (Loaded via Lifespan)
@@ -34,8 +40,9 @@ class ModelRegistry:
         # 2. MedSAM (Segmentation)
         try:
             from segment_anything import sam_model_registry
-            logger.info("Loading MedSAM (vit_b)...")
-            self.medsam = sam_model_registry["vit_b"](checkpoint="../scripts/medsam_vit_b.pth")
+            medsam_path = os.path.join(os.path.dirname(__file__), '../../scripts/medsam_vit_b.pth')
+            logger.info(f"Loading MedSAM (vit_b) from {medsam_path}...")
+            self.medsam = sam_model_registry["vit_b"](checkpoint=medsam_path)
             self.medsam.to(self.device).eval()
         except Exception as e:
             logger.error(f"Failed to load MedSAM (is checkpoint downloaded?): {e}")
@@ -44,13 +51,13 @@ class ModelRegistry:
         from backend.models.dual_stream import DualStreamFusionEngine
         logger.info("Loading DualStreamFusionEngine...")
         self.dual_stream = DualStreamFusionEngine(device=self.device)
-        import os
-        weights_path = os.path.join(os.path.dirname(__file__), '../../data/weights/best_fusion_model.pth')
+        weights_path = os.path.join(os.path.dirname(__file__), '../../data/weight/E11_weights_patched.pth')
         if os.path.exists(weights_path):
             logger.info(f"Loading trained weights from {weights_path}")
             ckpt = torch.load(weights_path, map_location=self.device, weights_only=False)
-            state_dict = ckpt.get('model_state_dict', ckpt)
-            self.dual_stream.load_state_dict(state_dict)
+            # Support both plain state_dict and EMA-wrapped checkpoints
+            state_dict = ckpt.get('ema_state_dict', ckpt.get('model_state_dict', ckpt))
+            self.dual_stream.load_state_dict(state_dict, strict=False)
         else:
             logger.warning(f"Weights not found at {weights_path}. Using untrained model.")
         self.dual_stream.to(self.device).eval()
@@ -62,7 +69,8 @@ class ModelRegistry:
         self.dinov2 = None
         self.medsam = None
         self.dual_stream = None
-        torch.mps.empty_cache()
+        if torch.backends.mps.is_available():
+            torch.mps.empty_cache()
 
 # Global Singleton instance
 registry = ModelRegistry()
