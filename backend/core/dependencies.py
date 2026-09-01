@@ -44,6 +44,15 @@ class ModelRegistry:
         from backend.models.dual_stream import DualStreamFusionEngine
         logger.info("Loading DualStreamFusionEngine...")
         self.dual_stream = DualStreamFusionEngine(device=self.device)
+        import os
+        weights_path = os.path.join(os.path.dirname(__file__), '../../data/weights/best_fusion_model.pth')
+        if os.path.exists(weights_path):
+            logger.info(f"Loading trained weights from {weights_path}")
+            ckpt = torch.load(weights_path, map_location=self.device, weights_only=False)
+            state_dict = ckpt.get('model_state_dict', ckpt)
+            self.dual_stream.load_state_dict(state_dict)
+        else:
+            logger.warning(f"Weights not found at {weights_path}. Using untrained model.")
         self.dual_stream.to(self.device).eval()
         
         logger.info("Singleton Primary Models loaded successfully.")
