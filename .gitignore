@@ -1,0 +1,43 @@
+# Virtual environments
+venv/
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Weights & large binary files (too large for GitHub)
+*.pth
+*.pt
+*.bin
+*.hdf5
+*.h5
+
+# Data directories
+data/weights/
+data/chroma_db/
+data/reference_docs/
+data/ISIC_*/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Node / Frontend build
+node_modules/
+frontend/node_modules/
+frontend/dist/
+
+# Misc
+*.log
+.env
