@@ -89,45 +89,10 @@ Generate the clinical referral letter.
         "stream": False
     }
 
-    try:
-        resp = requests.post(OLLAMA_URL, json=payload, timeout=10)
-        resp.raise_for_status()
-        result_json = resp.json()
-        
-        response_text = result_json.get("response", "{}")
-        report = json.loads(response_text)
-        return report
-    except Exception as e:
-        logger.info(f"Ollama not active or unreachable ({e}), generating rule-based clinical report.")
-        
-        # Clinical synthesis fallback based on computed quantitative biomarkers
-        if predicted_class.lower() == "melanoma":
-            urgency = "URGENT - Dermatology Evaluation Recommended within 1-2 weeks."
-            analysis = (
-                f"The multimodal diagnostic system detected high probability of {predicted_class} "
-                f"({conf * 100:.1f}% confidence). Quantitative morphometric assessment reveals an Asymmetry Index "
-                f"of {asym:.2f} (elevated non-uniform structural distribution) and a Border Fractal Dimension of {frac:.2f} "
-                f"(significant edge irregularity). CIELAB analysis identified {color} distinct color clusters indicating "
-                f"pigmentary heterogeneity. These findings strongly align with AAD/NCCN criteria for suspicious melanocytic neoplasm."
-            )
-            citations = [
-                "NCCN Clinical Practice Guidelines in Oncology: Cutaneous Melanoma (Version 2.2024)",
-                "American Academy of Dermatology (AAD) Guidelines for the Management of Primary Cutaneous Melanoma"
-            ]
-        else:
-            urgency = "Routine follow-up / regular skin self-examination advised."
-            analysis = (
-                f"Multimodal assessment indicates a benign dermatological lesion with {conf * 100:.1f}% confidence. "
-                f"Quantitative markers show an Asymmetry Index of {asym:.2f} and Fractal Border Dimension of {frac:.2f}, "
-                f"consistent with organized, circumscribed lesion architecture. No critical malignant morphometric signatures were detected."
-            )
-            citations = [
-                "AAD Clinical Consensus on Benign Dermatological Lesion Monitoring",
-                "ISIC International Guidelines for Dermoscopic Assessment"
-            ]
-
-        return {
-            "summary": f"Diagnostic Result: {predicted_class} ({conf * 100:.1f}% confidence). Recommendation: {urgency}",
-            "abcde_analysis": analysis,
-            "guideline_citations": citations
-        }
+    resp = requests.post(OLLAMA_URL, json=payload, timeout=120)
+    resp.raise_for_status()
+    result_json = resp.json()
+    
+    response_text = result_json.get("response", "{}")
+    report = json.loads(response_text)
+    return report

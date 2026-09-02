@@ -51,7 +51,7 @@ class ModelRegistry:
         from backend.models.dual_stream import DualStreamFusionEngine
         logger.info("Loading DualStreamFusionEngine...")
         self.dual_stream = DualStreamFusionEngine(device=self.device)
-        weights_path = os.path.join(os.path.dirname(__file__), '../../data/weight/E11_weights_patched.pth')
+        weights_path = os.path.join(os.path.dirname(__file__), '../../data/weights/E11_weights.pth')
         if os.path.exists(weights_path):
             logger.info(f"Loading trained weights from {weights_path}")
             ckpt = torch.load(weights_path, map_location=self.device, weights_only=False)
