@@ -1,6 +1,7 @@
 # Virtual environments
 venv/
 .venv/
+.venv312/
 
 # Python
 __pycache__/
@@ -9,20 +10,30 @@ __pycache__/
 dist/
 build/
 *.egg
+.pytest_cache/
+
+# Vendored third-party forks
+third_party/
 
 # Weights & large binary files (too large for GitHub)
 *.pth
 *.pt
 *.bin
+*.safetensors
+*.index
 *.hdf5
 *.h5
 
 # Data directories
 data/weight/
 data/weights/
+data/raw/
+data/processed/
+data/evidence_bank/
+data/study_cache/
+data/study.db*
 data/chroma_db/
 data/reference_docs/
-data/ISIC_*/
 
 # OS
 .DS_Store
