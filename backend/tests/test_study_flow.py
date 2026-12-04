@@ -1,0 +1,358 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.core.schemas import (
+    AnatomicalDomain,
+    AnatomicalSite,
+    Arm2FrontierVLMPayload,
+    BackboneId,
+    ChecklistUsed,
+    ClinicianAssessment,
+    ClinicianTier,
+    ConceptChecklistResult,
+    ConformalResult,
+    FSTStratum,
+    Modality,
+    QCGateResult,
+    QCStatus,
+    RetrievalResult,
+    RetrievalSupportStatus,
+    StudyArm,
+    TriageAction,
+    AnalyzeResponse,
+)
+from backend.main import app
+from backend.api.study import configure_study_paths
+from backend.services.study_store import (
+    StudyStore,
+    partition_into_balanced_blocks,
+)
+from scripts.precompute_study_cache import precompute_study_cache
+from scripts.run_paper_benchmarks import compute_tripod_metrics
+
+
+def _build_synthetic_study_env(tmp_path: Path, n_cases: int = 12) -> tuple[Path, Path]:
+    cache_dir = tmp_path / "study_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    db_path = tmp_path / "study.db"
+
+    cases = []
+    for i in range(n_cases):
+        case_id = f"CASE_{i:03d}"
+        mal = int(i % 3 == 0)
+        mod = Modality.PAIRED if i % 2 == 0 else Modality.CLINICAL
+        site = AnatomicalSite.SOLE if i % 6 == 0 else AnatomicalSite.TORSO
+        dom = AnatomicalDomain.ACRAL_GLABROUS if site == AnatomicalSite.SOLE else AnatomicalDomain.NON_ACRAL_CUTANEOUS
+        fst = FSTStratum.FST_IV_VI if i % 4 == 0 else FSTStratum.FST_I_III
+
+        cases.append(
+            {
+                "case_id": case_id,
+                "lesion_uid": f"lesion_{i}",
+                "modality": mod.value,
+                "anatomical_site": site.value,
+                "anatomical_domain": dom.value,
+                "fst_stratum": fst.value,
+                "malignancy_binary": mal,
+                "age": 45 + i,
+                "sex": "female" if i % 2 == 0 else "male",
+                "derm_image_base64": "data:image/png;base64,derm" if mod != Modality.CLINICAL else None,
+                "clin_image_base64": "data:image/png;base64,clin",
+            }
+        )
+        case_dir = cache_dir / case_id
+        case_dir.mkdir(parents=True, exist_ok=True)
+
+        arm2 = Arm2FrontierVLMPayload(
+            provider="mock",
+            model_name="gemini-2.5-pro-mock",
+            top_diagnosis="Melanoma" if mal else "Benign nevus",
+            confidence_pct=82.0 if mal else 24.0,
+            biopsy_recommended=bool(mal),
+            rationale="Standardized mock frontier VLM zero-shot evaluation rationale.",
+        )
+        (case_dir / f"{StudyArm.ARM2_FRONTIER_VLM.value}.json").write_text(
+            arm2.model_dump_json(indent=2), encoding="utf-8"
+        )
+
+        conformal = ConformalResult(
+            stratum_key=f"{mod.value.upper()}|NON_ACRAL_CUTANEOUS",
+            prediction_set=["malignant"] if mal else ["benign"],
+            triage_action=(
+                TriageAction.HIGH_RISK_BIOPSY_RECOMMENDED
+                if mal
+                else TriageAction.LOW_RISK_MONITOR
+            ),
+            q_hat_malignant=0.82,
+            q_hat_benign=0.25,
+            alpha_fn=0.05,
+            alpha_fp=0.15,
+            n_cal_malignant=40,
+            n_cal_benign=90,
+            small_sample_clamped=False,
+        )
+        (case_dir / f"{StudyArm.ARM3_CONFORMAL_ONLY.value}.json").write_text(
+            conformal.model_dump_json(indent=2), encoding="utf-8"
+        )
+
+        arm4 = AnalyzeResponse(
+            backbone_id=BackboneId.DERMFM_ZERO,
+            modality=mod,
+            anatomical_site=site,
+            anatomical_domain=dom,
+            fst_stratum=fst,
+            p_mal=0.81 if mal else 0.19,
+            qc=QCGateResult(status=QCStatus.PASS, mask_area_ratio=0.32, sigma_roi_sq=95.0, q_art=0.05),
+            concepts=ConceptChecklistResult(
+                checklist_used=(
+                    ChecklistUsed.NONE_CLINICAL_ONLY
+                    if mod == Modality.CLINICAL
+                    else (ChecklistUsed.BRAAFF if dom == AnatomicalDomain.ACRAL_GLABROUS else ChecklistUsed.DERM7PT)
+                ),
+                concepts=[],
+            ),
+            conformal=conformal,
+            retrieval=RetrievalResult(
+                support_status=RetrievalSupportStatus.INSUFFICIENT_MATCHING_REFERENCE,
+                fst_filter_applied=False,
+                cutoff_used=0.35,
+                neighbors=[],
+            ),
+            triage_action=conformal.triage_action,
+        )
+        (case_dir / f"{StudyArm.ARM4_FULL_SYSTEM.value}.json").write_text(
+            arm4.model_dump_json(indent=2), encoding="utf-8"
+        )
+
+    (cache_dir / "master_pool.json").write_text(json.dumps(cases, indent=2), encoding="utf-8")
+    return db_path, cache_dir
+
+
+def _sample_assessment(suspicion: float = 65.0) -> dict[str, object]:
+    return ClinicianAssessment(
+        malignancy_suspicion_pct=suspicion,
+        biopsy_recommended=suspicion >= 50.0,
+        top_differential="Melanocytic neoplasm",
+        confidence_rating=4,
+    ).model_dump(mode="json")
+
+
+def _enroll_for_arm(client: TestClient, target_arm: StudyArm, prefix: str) -> dict[str, object]:
+    for idx in range(16):
+        resp = client.post(
+            "/api/study/start",
+            json={
+                "participant_code": f"{prefix}_{idx}",
+                "clinician_tier": ClinicianTier.DERMATOLOGIST.value,
+                "years_experience": 8,
+                "uses_dermoscopy": True,
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        if data["assigned_arm"] == target_arm.value:
+            return data
+    raise AssertionError(f"Stratified block randomization did not yield {target_arm.value} in 16 enrollments.")
+
+
+def test_reveal_ai_before_submit_initial_returns_403(tmp_path: Path):
+    db_path, cache_dir = _build_synthetic_study_env(tmp_path)
+    configure_study_paths(db_path=db_path, cache_dir=cache_dir)
+    client = TestClient(app)
+
+    session = _enroll_for_arm(client, StudyArm.ARM4_FULL_SYSTEM, "p403")
+    sid = session["session_id"]
+
+    case_resp = client.get("/api/study/next_case", params={"session_id": sid})
+    assert case_resp.status_code == 200
+    cid = case_resp.json()["case_id"]
+
+    reveal_resp = client.get("/api/study/reveal_ai", params={"session_id": sid, "case_id": cid})
+    assert reveal_resp.status_code == 403
+
+    # Also verify submit_final before reveal_ai returns 403 even after submit_initial
+    assert (
+        client.post(
+            "/api/study/submit_initial",
+            json={"session_id": sid, "case_id": cid, "assessment": _sample_assessment(55.0)},
+        ).status_code
+        == 200
+    )
+    final_early = client.post(
+        "/api/study/submit_final",
+        json={"session_id": sid, "case_id": cid, "assessment": _sample_assessment(60.0)},
+    )
+    assert final_early.status_code == 403
+
+
+def test_duplicate_submit_initial_returns_409(tmp_path: Path):
+    db_path, cache_dir = _build_synthetic_study_env(tmp_path)
+    configure_study_paths(db_path=db_path, cache_dir=cache_dir)
+    client = TestClient(app)
+
+    session = _enroll_for_arm(client, StudyArm.ARM3_CONFORMAL_ONLY, "p409")
+    sid = session["session_id"]
+    cid = client.get("/api/study/next_case", params={"session_id": sid}).json()["case_id"]
+
+    first = client.post(
+        "/api/study/submit_initial",
+        json={"session_id": sid, "case_id": cid, "assessment": _sample_assessment(70.0)},
+    )
+    assert first.status_code == 200
+    assert first.json()["auto_completed"] is False
+
+    dup = client.post(
+        "/api/study/submit_initial",
+        json={"session_id": sid, "case_id": cid, "assessment": _sample_assessment(20.0)},
+    )
+    assert dup.status_code == 409
+
+
+def test_arm1_unaided_auto_completes_on_submit_initial_and_forbids_reveal(tmp_path: Path):
+    db_path, cache_dir = _build_synthetic_study_env(tmp_path)
+    configure_study_paths(db_path=db_path, cache_dir=cache_dir)
+    client = TestClient(app)
+
+    session = _enroll_for_arm(client, StudyArm.ARM1_UNAIDED, "parm1")
+    sid = session["session_id"]
+
+    case0 = client.get("/api/study/next_case", params={"session_id": sid}).json()
+    cid0 = case0["case_id"]
+    assert case0["seq_idx"] == 0
+
+    sub = client.post(
+        "/api/study/submit_initial",
+        json={"session_id": sid, "case_id": cid0, "assessment": _sample_assessment(42.0)},
+    )
+    assert sub.status_code == 200
+    sub_data = sub.json()
+    assert sub_data["assigned_arm"] == StudyArm.ARM1_UNAIDED.value
+    assert sub_data["auto_completed"] is True
+    assert sub_data["next_ready"] is True
+
+    # SQLite stored final_json == initial_json atomically
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT initial_json, final_json, initial_submitted_at, final_submitted_at "
+            "FROM trial_responses WHERE session_id = ? AND case_id = ?",
+            (sid, cid0),
+        ).fetchone()
+    assert row is not None
+    assert row[0] == row[1] and row[2] == row[3]
+
+    # Arm 1 forbids reveal_ai
+    rev = client.get("/api/study/reveal_ai", params={"session_id": sid, "case_id": cid0})
+    assert rev.status_code == 403
+
+    # One-click advance immediately yields seq_idx == 1
+    case1 = client.get("/api/study/next_case", params={"session_id": sid}).json()
+    assert case1["seq_idx"] == 1
+    assert case1["case_id"] != cid0
+
+
+def test_between_subject_arm_lock_across_entire_session_and_balanced_blocks(tmp_path: Path):
+    # 1. Verify 120 master cases split into 3 balanced blocks of 40 cases
+    cases_120 = [
+        {
+            "case_id": f"M_{i:03d}",
+            "malignancy_binary": int(i % 4 == 0),
+            "fst_stratum": FSTStratum.FST_IV_VI.value if i % 3 == 0 else FSTStratum.FST_I_III.value,
+            "anatomical_domain": (
+                AnatomicalDomain.ACRAL_GLABROUS.value
+                if i % 10 == 0
+                else AnatomicalDomain.NON_ACRAL_CUTANEOUS.value
+            ),
+            "modality": Modality.PAIRED.value if i % 2 == 0 else Modality.CLINICAL.value,
+        }
+        for i in range(120)
+    ]
+    blocks = partition_into_balanced_blocks(cases_120, n_blocks=3)
+    assert len(blocks) == 3
+    assert [len(b) for b in blocks] == [40, 40, 40]
+    mal_counts = [sum(c["malignancy_binary"] for c in b) for b in blocks]
+    assert max(mal_counts) - min(mal_counts) <= 1
+
+    # 2. Walk entire AI session and confirm assigned_arm stays strictly locked
+    db_path, cache_dir = _build_synthetic_study_env(tmp_path, n_cases=12)
+    configure_study_paths(db_path=db_path, cache_dir=cache_dir)
+    client = TestClient(app)
+
+    session = _enroll_for_arm(client, StudyArm.ARM2_FRONTIER_VLM, "plock")
+    sid = session["session_id"]
+    total = session["total_cases"]
+    assert total == 4
+
+    seen_arms = set()
+    for step in range(total):
+        c = client.get("/api/study/next_case", params={"session_id": sid}).json()
+        seen_arms.add(c["assigned_arm"])
+        cid = c["case_id"]
+        assert client.post(
+            "/api/study/submit_initial",
+            json={"session_id": sid, "case_id": cid, "assessment": _sample_assessment(30.0)},
+        ).status_code == 200
+        rev = client.get("/api/study/reveal_ai", params={"session_id": sid, "case_id": cid})
+        assert rev.status_code == 200
+        seen_arms.add(rev.json()["assigned_arm"])
+        assert rev.json()["ai_payload"]["provider"] == "mock"
+        fin = client.post(
+            "/api/study/submit_final",
+            json={"session_id": sid, "case_id": cid, "assessment": _sample_assessment(78.0)},
+        )
+        assert fin.status_code == 200
+        assert fin.json()["study_completed"] is (step == total - 1)
+
+    assert seen_arms == {StudyArm.ARM2_FRONTIER_VLM.value}
+
+
+def test_precompute_study_cache_mock_vlm_and_paper_benchmarks(tmp_path: Path):
+    cache_dir = tmp_path / "precomp_cache"
+    records = [
+        {
+            "lesion_uid": f"milk::L{i}",
+            "modality": Modality.PAIRED.value,
+            "anatomical_site": AnatomicalSite.TORSO.value,
+            "anatomical_domain": AnatomicalDomain.NON_ACRAL_CUTANEOUS.value,
+            "fst_stratum": FSTStratum.UNKNOWN_FST.value,
+            "malignancy_binary": int(i % 2 == 0),
+            "p_mal": 0.85 if i % 2 == 0 else 0.15,
+            "age": 55,
+            "sex": "male",
+            "derm_image_path": None,
+            "clin_image_path": None,
+            "split": "test",
+            "biopsy_proven": True,
+        }
+        for i in range(6)
+    ]
+    precompute_study_cache(cases=records, cache_dir=cache_dir, vlm_provider="mock")
+    assert (cache_dir / "master_pool.json").exists()
+    arm2_raw = json.loads((cache_dir / "CASE_000" / "ARM2_FRONTIER_VLM.json").read_text())
+    Arm2FrontierVLMPayload.model_validate(arm2_raw)
+    arm4_raw = json.loads((cache_dir / "CASE_000" / "ARM4_FULL_SYSTEM.json").read_text())
+    AnalyzeResponse.model_validate(arm4_raw)
+
+    # Paper benchmark runner (TRIPOD+AI metrics + exclude_ham10000_overlap)
+    df = pd.DataFrame(
+        {
+            "lesion_uid": [f"L{i}" for i in range(40)],
+            "source_dataset": ["milk10k"] * 20 + ["ham10000"] * 10 + ["ddi"] * 10,
+            "split": ["test"] * 40,
+            "malignancy_binary": ([1, 0] * 20),
+            "p_mal": [0.85 if i % 2 == 0 else 0.15 for i in range(40)],
+        }
+    )
+    metrics = compute_tripod_metrics(df, backbone_id=BackboneId.DERMLIP_PANDERM, exclude_ham10000_overlap=True)
+    assert metrics["n_eval"] == 30  # 10 HAM10000 rows excluded
+    assert metrics["auroc"] > 0.95
+    assert 0.0 <= metrics["brier"] <= 0.25
+    assert 0.0 <= metrics["ece"] <= 0.30
+    assert isinstance(metrics["dca_net_benefit_at_10pct"], float)

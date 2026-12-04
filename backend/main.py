@@ -2,7 +2,7 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from backend.api import analyze, scribe
+from backend.api import analyze, scribe, study
 
 logging.basicConfig(level=logging.INFO)
 
@@ -32,3 +32,4 @@ def health_check() -> dict[str, object]:
 
 app.include_router(analyze.router)
 app.include_router(scribe.router)
+app.include_router(study.router)
