@@ -1,0 +1,203 @@
+from __future__ import annotations
+
+import math
+from typing import Optional
+
+import cv2
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from backend.core.schemas import Modality, QCGateResult, QCStatus
+from backend.models.medsam_xai import render_mask_overlay_base64, segment_lesion_medsam
+
+MONET_ARTIFACT_NAMES: tuple[str, ...] = (
+    "ulceration_crust",
+    "hair",
+    "vasculature_vessels",
+    "erythema",
+    "pigmentation",
+    "gel_water_drop",
+    "pen_ink",
+    "ruler",
+)
+
+DEFAULT_TAU_BLUR: dict[Modality, float] = {
+    Modality.DERMOSCOPIC: 25.0,
+    Modality.PAIRED: 25.0,
+    Modality.CLINICAL: 20.0,
+}
+
+
+class QCArtifactMLP(nn.Module):
+    """Predicts 7 MONET continuous attributes + p_ruler from concatenated [img_emb, modality_onehot]."""
+
+    def __init__(self, embed_dim: int, hidden_dim: int = 128) -> None:
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(int(embed_dim) + 3, hidden_dim),
+            nn.LayerNorm(hidden_dim),
+            nn.GELU(),
+            nn.Dropout(0.1),
+            nn.Linear(hidden_dim, len(MONET_ARTIFACT_NAMES)),
+        )
+        self.register_buffer("ruler_head_trained", torch.tensor(False, dtype=torch.bool))
+
+    def forward(self, img_emb: torch.Tensor, modality_onehot: torch.Tensor) -> torch.Tensor:
+        x = torch.cat([img_emb, modality_onehot.to(img_emb.dtype)], dim=-1)
+        return self.net(x)
+
+    def predict_probs(self, img_emb: torch.Tensor, modality_onehot: torch.Tensor) -> dict[str, float]:
+        with torch.no_grad():
+            probs = torch.sigmoid(self.forward(img_emb, modality_onehot))[0].cpu().tolist()
+        return {name: float(val) for name, val in zip(MONET_ARTIFACT_NAMES, probs)}
+
+
+def compute_qc_mlp_loss(
+    logits: torch.Tensor,
+    monet_targets: torch.Tensor,
+    monet_mask: torch.Tensor,
+    ruler_targets: torch.Tensor,
+    has_ruler_label: torch.Tensor,
+) -> torch.Tensor:
+    """Compute BCE loss over MONET concepts + masked p_ruler (index 7)."""
+    loss_monet = F.binary_cross_entropy_with_logits(
+        logits[:, :7], monet_targets.float(), reduction="none"
+    )
+    monet_valid = monet_mask.float()
+    total = (loss_monet * monet_valid).sum() / monet_valid.sum().clamp_min(1.0)
+
+    ruler_valid = has_ruler_label.bool()
+    if torch.any(ruler_valid):
+        loss_ruler = F.binary_cross_entropy_with_logits(
+            logits[ruler_valid, 7], ruler_targets[ruler_valid].float()
+        )
+        total = total + loss_ruler
+    return total
+
+
+def _dilate_lesion_mask(mask: np.ndarray) -> np.ndarray:
+    area = float(mask.sum())
+    if area <= 0.0:
+        return mask.astype(np.uint8)
+    equiv_radius = math.sqrt(area / math.pi)
+    dilation_px = max(1, int(round(0.15 * equiv_radius)))
+    ksize = 2 * dilation_px + 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))
+    return cv2.dilate(mask.astype(np.uint8), kernel, iterations=1)
+
+
+def compute_roi_blur_variance(image_rgb: np.ndarray, mask: np.ndarray) -> float:
+    """Compute Laplacian variance strictly inside the 15%-dilated MedSAM lesion ROI."""
+    dilated = _dilate_lesion_mask(mask)
+    roi_pixels = dilated > 0
+    if not np.any(roi_pixels):
+        return float("nan")
+    gray = cv2.cvtColor(image_rgb, cv2.COLOR_RGB2GRAY)
+    lap = cv2.Laplacian(gray, cv2.CV_64F)
+    vals = lap[roi_pixels]
+    if vals.size == 0:
+        return float("nan")
+    return float(np.var(vals))
+
+
+def modality_to_onehot(modality: Modality, device: Optional[torch.device] = None) -> torch.Tensor:
+    mapping = {
+        Modality.DERMOSCOPIC: [1.0, 0.0, 0.0],
+        Modality.CLINICAL: [0.0, 1.0, 0.0],
+        Modality.PAIRED: [0.0, 0.0, 1.0],
+    }
+    return torch.tensor([mapping[modality]], dtype=torch.float32, device=device)
+
+
+def evaluate_qc_gate(
+    image_rgb: np.ndarray,
+    modality: Modality,
+    medsam_model: Optional[object] = None,
+    qc_mlp: Optional[QCArtifactMLP] = None,
+    img_emb: Optional[torch.Tensor] = None,
+    precomputed_mask: Optional[np.ndarray] = None,
+    artifact_probs_override: Optional[dict[str, float]] = None,
+    ruler_head_trained: Optional[bool] = None,
+    tau_blur: Optional[dict[Modality, float]] = None,
+    include_overlay: bool = False,
+) -> QCGateResult:
+    """Run guarded MedSAM ROI QC + ROI-scoped blur + soft shortcut-artifact warning gate."""
+    if precomputed_mask is not None:
+        mask = np.asarray(precomputed_mask, dtype=bool)
+        mask_area_ratio = float(mask.sum()) / float(mask.size) if mask.size > 0 else 0.0
+    else:
+        mask, mask_area_ratio = segment_lesion_medsam(image_rgb, medsam_model)
+
+    trained_ruler = (
+        bool(ruler_head_trained)
+        if ruler_head_trained is not None
+        else (bool(qc_mlp.ruler_head_trained.item()) if qc_mlp is not None else False)
+    )
+
+    overlay_b64 = render_mask_overlay_base64(image_rgb, mask) if include_overlay else None
+
+    # 1. Empty / degenerate mask guard
+    if mask_area_ratio < 0.005 or mask_area_ratio > 0.95:
+        return QCGateResult(
+            status=QCStatus.RETAKE_REQUIRED,
+            mask_area_ratio=mask_area_ratio,
+            sigma_roi_sq=None,
+            q_art=None,
+            ruler_head_trained=trained_ruler,
+            flagged_artifacts=["invalid_lesion_roi"],
+            mask_overlay_base64=overlay_b64,
+        )
+
+    # 2. ROI-scoped Laplacian blur check (15% dilated rim)
+    thresholds = tau_blur or DEFAULT_TAU_BLUR
+    sigma_roi_sq = compute_roi_blur_variance(image_rgb, mask)
+    if not np.isfinite(sigma_roi_sq) or sigma_roi_sq < thresholds[modality]:
+        safe_sigma = sigma_roi_sq if np.isfinite(sigma_roi_sq) else 0.0
+        return QCGateResult(
+            status=QCStatus.RETAKE_REQUIRED,
+            mask_area_ratio=mask_area_ratio,
+            sigma_roi_sq=float(safe_sigma),
+            q_art=None,
+            ruler_head_trained=trained_ruler,
+            flagged_artifacts=["severe_roi_blur"],
+            mask_overlay_base64=overlay_b64,
+        )
+
+    # 3. Shortcut-artifact scoring (soft warnings only; never hard-drops biopsied lesions)
+    if artifact_probs_override is not None:
+        probs = dict(artifact_probs_override)
+    elif qc_mlp is not None and img_emb is not None:
+        onehot = modality_to_onehot(modality, device=img_emb.device)
+        probs = qc_mlp.predict_probs(img_emb, onehot)
+    else:
+        probs = {"pen_ink": 0.0, "gel_water_drop": 0.0, "hair": 0.0, "ruler": 0.0}
+
+    if modality in {Modality.DERMOSCOPIC, Modality.PAIRED}:
+        candidates = {
+            "pen_ink": float(probs.get("pen_ink", 0.0)),
+            "gel_water_drop": float(probs.get("gel_water_drop", 0.0)),
+            "hair": float(probs.get("hair", 0.0)),
+        }
+    else:
+        candidates = {
+            "pen_ink": float(probs.get("pen_ink", 0.0)),
+            "hair": float(probs.get("hair", 0.0)),
+        }
+        if trained_ruler:
+            candidates["ruler"] = float(probs.get("ruler", 0.0))
+
+    q_art = max(candidates.values()) if candidates else 0.0
+    flagged = [name for name, val in candidates.items() if val >= 0.45]
+    status = QCStatus.SHORTCUT_ARTIFACT_WARNING if q_art >= 0.45 else QCStatus.PASS
+
+    return QCGateResult(
+        status=status,
+        mask_area_ratio=mask_area_ratio,
+        sigma_roi_sq=float(sigma_roi_sq),
+        q_art=float(min(max(q_art, 0.0), 1.0)),
+        ruler_head_trained=trained_ruler,
+        flagged_artifacts=flagged,
+        mask_overlay_base64=overlay_b64,
+    )
