@@ -2,6 +2,8 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from backend.api import analyze, scribe
+
 logging.basicConfig(level=logging.INFO)
 
 app = FastAPI(
@@ -26,3 +28,7 @@ def health_check() -> dict[str, object]:
         "version": "2.0.0",
         "simulate_retired": True,
     }
+
+
+app.include_router(analyze.router)
+app.include_router(scribe.router)
