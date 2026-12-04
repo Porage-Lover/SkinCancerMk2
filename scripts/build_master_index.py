@@ -1,0 +1,1131 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Optional
+
+import cv2
+import imagehash
+import numpy as np
+import pandas as pd
+from PIL import Image
+from sklearn.model_selection import GroupKFold, StratifiedGroupKFold
+
+from backend.core.schemas import (
+    AnatomicalDomain,
+    AnatomicalSite,
+    DX11Class,
+    MALIGNANT_11_CLASSES,
+    MasterIndexRow,
+    Modality,
+    Sex,
+    TIER_B_LODO_DATASETS,
+    derive_anatomical_domain,
+)
+
+logger = logging.getLogger(__name__)
+
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+
+MONET_FEATURE_KEYS = (
+    "ulceration_crust",
+    "hair",
+    "vasculature_vessels",
+    "erythema",
+    "pigmentation",
+    "gel_water_drop_fluid_dermoscopy_liquid",
+    "skin_markings_pen_ink_purple_pen",
+)
+
+BRAAFF_FEATURE_KEYS = (
+    "irregular_blotch",
+    "parallel_ridge_pattern",
+    "asymmetry_structures",
+    "asymmetry_colors",
+    "parallel_furrow_pattern",
+    "fibrillar_pattern",
+)
+
+DERM7PT_FEATURE_KEYS = (
+    "atypical_pigment_network",
+    "blue_whitish_veil",
+    "atypical_vascular_structures",
+    "irregular_streaks",
+    "irregular_dots_globules",
+    "irregular_blotches",
+    "regression_structures",
+)
+
+
+class DuplicateIntegrityError(RuntimeError):
+    """Raised when deduplication merges conflicting explicit patients or oversized clusters."""
+
+
+@dataclass
+class _RawLesionRecord:
+    lesion_uid: str
+    raw_patient_id: str
+    has_explicit_patient_id: bool
+    source_dataset: str
+    modality: Modality
+    derm_image_path: Optional[Path]
+    clin_image_path: Optional[Path]
+    age: Optional[float]
+    sex: Sex
+    anatomical_site: AnatomicalSite
+    anatomical_domain: AnatomicalDomain
+    fst_clinician: Optional[int]
+    milk_tone_inverted: Optional[int]
+    biopsy_proven: bool
+    malignancy_binary: int
+    dx_11class: Optional[DX11Class]
+    monet_json: Optional[str]
+    derm7pt_json: Optional[str]
+    braaff_json: Optional[str]
+    has_ruler_label: bool
+
+
+def crop_vignette_rgb(img_rgb: np.ndarray) -> np.ndarray:
+    """Auto-crop dark circular dermatoscope borders down to the central inscribed region."""
+    if img_rgb.ndim != 3 or img_rgb.shape[0] < 24 or img_rgb.shape[1] < 24:
+        return img_rgb
+
+    gray = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY)
+    h, w = gray.shape
+    ch = max(4, h // 12)
+    cw = max(4, w // 12)
+    corners = np.concatenate(
+        [
+            gray[:ch, :cw].ravel(),
+            gray[:ch, -cw:].ravel(),
+            gray[-ch:, :cw].ravel(),
+            gray[-ch:, -cw:].ravel(),
+        ]
+    )
+    if float(corners.mean()) >= 35.0:
+        return img_rgb
+
+    ys, xs = np.where(gray > 25)
+    if len(xs) == 0:
+        return img_rgb
+
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    bw = x1 - x0
+    bh = y1 - y0
+    # Crop ~15% inward on each side (~1 - 1/sqrt(2))/2 to stay inside the circular aperture
+    mx = int(bw * 0.15)
+    my = int(bh * 0.15)
+    nx0, nx1 = x0 + mx, x1 - mx
+    ny0, ny1 = y0 + my, y1 - my
+    if nx1 - nx0 < 16 or ny1 - ny0 < 16:
+        return img_rgb
+    if ((nx1 - nx0) * (ny1 - ny0)) < 0.05 * (h * w):
+        return img_rgb
+    return img_rgb[ny0:ny1, nx0:nx1]
+
+
+def compute_phash_int(img_rgb: np.ndarray) -> int:
+    cropped = crop_vignette_rgb(img_rgb)
+    pil_img = Image.fromarray(cropped, mode="RGB")
+    return int(str(imagehash.phash(pil_img)), 16)
+
+
+def hamming_distance_64(a: int, b: int) -> int:
+    return (a ^ b).bit_count()
+
+
+def default_dinov2_embedder(image_paths: list[Path], batch_size: int = 32) -> np.ndarray:
+    """Compute L2-normalized frozen DINOv2 ViT-B/14 embeddings over vignette-cropped images."""
+    if not image_paths:
+        return np.zeros((0, 768), dtype=np.float32)
+
+    import timm
+    import torch
+    from torchvision import transforms
+
+    if torch.backends.mps.is_available():
+        device = torch.device("mps")
+    elif torch.cuda.is_available():
+        device = torch.device("cuda")
+    else:
+        device = torch.device("cpu")
+
+    model = timm.create_model("vit_base_patch14_dinov2.lvd142m", pretrained=True, num_classes=0)
+    model.to(device).eval()
+
+    transform = transforms.Compose(
+        [
+            transforms.Resize((518, 518)),
+            transforms.ToTensor(),
+            transforms.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
+        ]
+    )
+
+    all_vecs: list[np.ndarray] = []
+    with torch.no_grad():
+        for start in range(0, len(image_paths), batch_size):
+            batch_paths = image_paths[start : start + batch_size]
+            tensors = []
+            for p in batch_paths:
+                arr = np.asarray(Image.open(p).convert("RGB"))
+                cropped = crop_vignette_rgb(arr)
+                tensors.append(transform(Image.fromarray(cropped)))
+            batch_tensor = torch.stack(tensors, dim=0).to(device)
+            feats = model(batch_tensor).float()
+            feats = torch.nn.functional.normalize(feats, p=2, dim=-1)
+            all_vecs.append(feats.cpu().numpy().astype(np.float32))
+
+    return np.concatenate(all_vecs, axis=0)
+
+
+def _normalize_sex(raw: object) -> Sex:
+    if raw is None or (isinstance(raw, float) and np.isnan(raw)):
+        return Sex.UNKNOWN
+    s = str(raw).strip().lower()
+    if s in {"m", "male"}:
+        return Sex.MALE
+    if s in {"f", "female"}:
+        return Sex.FEMALE
+    return Sex.UNKNOWN
+
+
+def _normalize_age(raw: object) -> Optional[float]:
+    if raw is None or (isinstance(raw, float) and np.isnan(raw)):
+        return None
+    s = str(raw).strip()
+    if not s or s.lower() in {"nan", "none", "unknown", "na"}:
+        return None
+    try:
+        val = float(s)
+        return val if 0.0 <= val <= 120.0 else None
+    except ValueError:
+        return None
+
+
+def _normalize_site(raw: object, default_site: AnatomicalSite = AnatomicalSite.OTHER_CUTANEOUS) -> AnatomicalSite:
+    if raw is None or (isinstance(raw, float) and np.isnan(raw)):
+        return default_site
+    s = str(raw).strip().lower()
+    if not s or s in {"nan", "none", "unknown", ""}:
+        return default_site
+    if "subungual" in s or "nail" in s:
+        return AnatomicalSite.SUBUNGUAL
+    if "mucosal" in s or "oral" in s or "lip" in s or "vulva" in s or "glans" in s:
+        return AnatomicalSite.MUCOSAL
+    if "palm" in s:
+        return AnatomicalSite.PALM
+    if "sole" in s or "plantar" in s or "acral" in s:
+        return AnatomicalSite.SOLE
+    if any(tok in s for tok in ("torso", "trunk", "chest", "back", "abdomen", "flank")):
+        return AnatomicalSite.TORSO
+    if any(tok in s for tok in ("head", "neck", "face", "scalp", "ear", "nose", "cheek", "forehead")):
+        return AnatomicalSite.HEAD_NECK
+    if any(tok in s for tok in ("upper", "arm", "forearm", "shoulder", "hand", "elbow", "wrist")):
+        return AnatomicalSite.UPPER_EXTREMITY
+    if any(tok in s for tok in ("lower", "leg", "thigh", "calf", "foot", "ankle", "knee")):
+        return AnatomicalSite.LOWER_EXTREMITY
+    if "anogenital" in s or "genital" in s:
+        return AnatomicalSite.ANOGENITAL_CUTANEOUS
+    return default_site
+
+
+def _parse_bool(raw: object, default: bool = False) -> bool:
+    if isinstance(raw, (bool, np.bool_)):
+        return bool(raw)
+    if raw is None or (isinstance(raw, float) and np.isnan(raw)):
+        return default
+    s = str(raw).strip().lower()
+    if s in {"true", "1", "yes", "y", "t"}:
+        return True
+    if s in {"false", "0", "no", "n", "f"}:
+        return False
+    return default
+
+
+def _parse_int_in_range(raw: object, lo: int, hi: int) -> Optional[int]:
+    if raw is None or (isinstance(raw, float) and np.isnan(raw)):
+        return None
+    s = str(raw).strip()
+    if not s or s.lower() in {"nan", "none", "unknown", "na"}:
+        return None
+    try:
+        val = int(float(s))
+        return val if lo <= val <= hi else None
+    except ValueError:
+        return None
+
+
+def _parse_ddi_fst(raw: object) -> Optional[int]:
+    """Map DDI skin tone safely: '12'->2 (FST I-III), '56'->5 (FST IV-VI), '34'->None."""
+    if raw is None or (isinstance(raw, float) and np.isnan(raw)):
+        return None
+    s = str(raw).strip().upper()
+    roman = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6}
+    if s in roman:
+        return roman[s]
+    if s == "12":
+        return 2
+    if s == "56":
+        return 5
+    if s == "34":
+        return None
+    return _parse_int_in_range(s, 1, 6)
+
+
+def _map_dx_to_11class(raw_dx: object) -> Optional[DX11Class]:
+    if raw_dx is None or (isinstance(raw_dx, float) and np.isnan(raw_dx)):
+        return None
+    s = str(raw_dx).strip().lower()
+    if not s or s in {"nan", "none", "unknown"}:
+        return None
+    try:
+        return DX11Class(s)
+    except ValueError:
+        pass
+    if "melanoma" in s or s == "mel":
+        return DX11Class.MEL
+    if "basal" in s or s == "bcc":
+        return DX11Class.BCC
+    if "squamous" in s or "scc" in s or "bowen" in s:
+        return DX11Class.SCCKA
+    if "actinic" in s or s in {"ak", "ack", "akiec"}:
+        return DX11Class.AKIEC
+    if "nevus" in s or "naevus" in s or s in {"nv", "nev"} or "clark" in s or "reed" in s:
+        return DX11Class.NV
+    if "seborrheic" in s or "keratosis" in s or "lentigo" in s or s in {"bkl", "sek"}:
+        return DX11Class.BKL
+    if "dermatofibroma" in s or s == "df":
+        return DX11Class.DF
+    if "vascular" in s or "hemangioma" in s or "angioma" in s or s == "vasc":
+        return DX11Class.VASC
+    if "inflam" in s or s == "inf":
+        return DX11Class.INF
+    return None
+
+
+def _is_histopathology(raw: object) -> bool:
+    if raw is None or (isinstance(raw, float) and np.isnan(raw)):
+        return False
+    s = str(raw).strip().lower()
+    return any(tok in s for tok in ("histo", "biopsy", "excision", "pathol"))
+
+
+def _build_image_lookup(root: Path) -> dict[str, Path]:
+    lookup: dict[str, Path] = {}
+    if not root.exists():
+        return lookup
+    for p in root.rglob("*"):
+        if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS:
+            lookup.setdefault(p.name, p)
+            lookup.setdefault(p.stem, p)
+    return lookup
+
+
+def _resolve_image_path(root: Path, ref: object, lookup: dict[str, Path]) -> Optional[Path]:
+    if ref is None or (isinstance(ref, float) and np.isnan(ref)):
+        return None
+    s = str(ref).strip()
+    if not s:
+        return None
+    direct = root / s
+    if direct.exists() and direct.is_file():
+        return direct
+    if s in lookup:
+        return lookup[s]
+    stem = Path(s).stem
+    return lookup.get(stem)
+
+
+def _extract_monet_json(row: pd.Series) -> Optional[str]:
+    monet: dict[str, float] = {}
+    for col, val in row.items():
+        col_l = str(col).lower()
+        if not col_l.startswith("monet"):
+            continue
+        if pd.isna(val):
+            continue
+        for key in MONET_FEATURE_KEYS:
+            if any(part in col_l for part in key.split("_")[:2]):
+                monet[key] = float(val)
+                break
+    return json.dumps(monet, sort_keys=True) if monet else None
+
+
+def _parse_milk10k(raw_dir: Path) -> list[_RawLesionRecord]:
+    ds_dir = raw_dir / "milk10k"
+    if not ds_dir.exists():
+        return []
+    csvs = [p for p in sorted(ds_dir.rglob("*.csv")) if p.name == "metadata.csv" or "milk" in p.name.lower()]
+    if not csvs:
+        return []
+
+    lookup = _build_image_lookup(ds_dir)
+    frames = [pd.read_csv(c) for c in csvs]
+    df = pd.concat(frames, ignore_index=True)
+
+    grouped: dict[str, list[pd.Series]] = {}
+    for _, row in df.iterrows():
+        lid = str(row.get("lesion_id") or row.get("isic_id"))
+        grouped.setdefault(lid, []).append(row)
+
+    records: list[_RawLesionRecord] = []
+    for lid, rows in grouped.items():
+        derm_path: Optional[Path] = None
+        clin_path: Optional[Path] = None
+        base = rows[0]
+        for r in rows:
+            img_ref = r.get("isic_id") or r.get("image_id") or r.get("filename")
+            img_path = _resolve_image_path(ds_dir, img_ref, lookup)
+            img_type = str(r.get("image_type") or "").strip().lower()
+            if "clin" in img_type or "macro" in img_type:
+                clin_path = img_path
+            else:
+                derm_path = img_path
+
+        if derm_path is not None and clin_path is not None:
+            modality = Modality.PAIRED
+        elif derm_path is not None:
+            modality = Modality.DERMOSCOPIC
+        elif clin_path is not None:
+            modality = Modality.CLINICAL
+        else:
+            continue
+
+        raw_pid = base.get("patient_id")
+        has_pid = pd.notna(raw_pid) and str(raw_pid).strip() != ""
+        site = _normalize_site(base.get("anatom_site_general") or base.get("anatomical_site"))
+        dx11 = _map_dx_to_11class(base.get("dx_11class") or base.get("diagnosis_2") or base.get("diagnosis"))
+        mal_raw = base.get("malignancy_binary")
+        if pd.notna(mal_raw):
+            mal = int(float(mal_raw))
+        elif dx11 is not None:
+            mal = 1 if dx11 in MALIGNANT_11_CLASSES else 0
+        else:
+            mal = 1 if str(base.get("benign_malignant", "")).lower() == "malignant" else 0
+
+        tone_val = _parse_int_in_range(
+            base.get("skin_tone_class") if "skin_tone_class" in base else base.get("skin_tone"),
+            0,
+            5,
+        )
+        confirm = base.get("diagnosis_confirm_type")
+        biopsed = True if confirm is None or pd.isna(confirm) else _is_histopathology(confirm)
+
+        records.append(
+            _RawLesionRecord(
+                lesion_uid=f"milk10k::{lid}",
+                raw_patient_id=str(raw_pid).strip() if has_pid else f"milk10k::{lid}",
+                has_explicit_patient_id=has_pid,
+                source_dataset="milk10k",
+                modality=modality,
+                derm_image_path=derm_path,
+                clin_image_path=clin_path,
+                age=_normalize_age(base.get("age_approx") or base.get("age")),
+                sex=_normalize_sex(base.get("sex")),
+                anatomical_site=site,
+                anatomical_domain=derive_anatomical_domain(site),
+                fst_clinician=None,  # Strict anti-shortcut isolation: never map MILK10k tone to FST
+                milk_tone_inverted=tone_val,
+                biopsy_proven=biopsed,
+                malignancy_binary=mal,
+                dx_11class=dx11,
+                monet_json=_extract_monet_json(base),
+                derm7pt_json=None,
+                braaff_json=None,
+                has_ruler_label=False,
+            )
+        )
+    return records
+
+
+def _parse_bald(raw_dir: Path) -> list[_RawLesionRecord]:
+    ds_dir = raw_dir / "bald"
+    meta_csv = ds_dir / "isic" / "metadata.csv"
+    if not meta_csv.exists():
+        return []
+    df = pd.read_csv(meta_csv)
+    ann_csv = ds_dir / "github_annotations" / "BALD_metadata_with_annotations_isic.csv"
+    if ann_csv.exists():
+        ann_df = pd.read_csv(ann_csv)
+        if "isic_id" in ann_df.columns and "isic_id" in df.columns:
+            df = df.merge(ann_df, on="isic_id", how="left", suffixes=("", "_ann"))
+
+    lookup = _build_image_lookup(ds_dir)
+    records: list[_RawLesionRecord] = []
+    for _, row in df.iterrows():
+        isic_id = str(row.get("isic_id")).strip()
+        derm_path = _resolve_image_path(ds_dir, isic_id, lookup)
+        if derm_path is None:
+            continue
+
+        site = _normalize_site(
+            row.get("anatom_site_general") or row.get("anatomical_site") or row.get("site"),
+            default_site=AnatomicalSite.SOLE,
+        )
+        bm = str(row.get("benign_malignant") or row.get("diagnosis") or "").lower()
+        mal = 1 if ("malignan" in bm or "melanoma" in bm) else 0
+        dx11 = DX11Class.MEL if mal == 1 else DX11Class.NV
+
+        braaff: dict[str, int] = {}
+        for k in BRAAFF_FEATURE_KEYS:
+            if k in row and pd.notna(row[k]):
+                braaff[k] = int(float(row[k]))
+
+        confirm = row.get("diagnosis_confirm_type")
+        biopsed = True if confirm is None or pd.isna(confirm) else _is_histopathology(confirm)
+
+        records.append(
+            _RawLesionRecord(
+                lesion_uid=f"bald::{isic_id}",
+                raw_patient_id=f"bald::{isic_id}",
+                has_explicit_patient_id=False,
+                source_dataset="bald",
+                modality=Modality.DERMOSCOPIC,
+                derm_image_path=derm_path,
+                clin_image_path=None,
+                age=_normalize_age(row.get("age_approx") or row.get("age")),
+                sex=_normalize_sex(row.get("sex")),
+                anatomical_site=site,
+                anatomical_domain=derive_anatomical_domain(site),
+                fst_clinician=None,
+                milk_tone_inverted=None,
+                biopsy_proven=biopsed,
+                malignancy_binary=mal,
+                dx_11class=dx11,
+                monet_json=None,
+                derm7pt_json=None,
+                braaff_json=json.dumps(braaff, sort_keys=True) if braaff else None,
+                has_ruler_label=False,
+            )
+        )
+    return records
+
+
+def _parse_derm7pt(raw_dir: Path) -> list[_RawLesionRecord]:
+    ds_dir = raw_dir / "derm7pt"
+    meta_csv = ds_dir / "meta" / "meta.csv"
+    if not meta_csv.exists():
+        return []
+    df = pd.read_csv(meta_csv)
+    lookup = _build_image_lookup(ds_dir)
+
+    records: list[_RawLesionRecord] = []
+    for idx, row in df.iterrows():
+        case_id = str(row.get("case_num") if pd.notna(row.get("case_num")) else idx).strip()
+        derm_path = _resolve_image_path(ds_dir, row.get("derm"), lookup)
+        clin_path = _resolve_image_path(ds_dir, row.get("clinic"), lookup)
+        if derm_path is not None and clin_path is not None:
+            modality = Modality.PAIRED
+        elif derm_path is not None:
+            modality = Modality.DERMOSCOPIC
+        elif clin_path is not None:
+            modality = Modality.CLINICAL
+        else:
+            continue
+
+        site = _normalize_site(row.get("location"))
+        dx11 = _map_dx_to_11class(row.get("diagnosis"))
+        mal = 1 if (dx11 in MALIGNANT_11_CLASSES) else 0
+
+        def _is_atypical(val: object, positive_words: tuple[str, ...]) -> int:
+            s = str(val or "").strip().lower()
+            return 1 if any(w in s for w in positive_words) else 0
+
+        d7 = {
+            "atypical_pigment_network": _is_atypical(row.get("pigment_network"), ("atypical",)),
+            "blue_whitish_veil": _is_atypical(row.get("blue_whitish_veil"), ("present",)),
+            "atypical_vascular_structures": _is_atypical(
+                row.get("vascular_structures"), ("irregular", "dotted", "linear", "arborizing", "atypical")
+            ),
+            "irregular_streaks": _is_atypical(row.get("streaks"), ("irregular",)),
+            "irregular_dots_globules": _is_atypical(row.get("dots_and_globules"), ("irregular",)),
+            "irregular_blotches": _is_atypical(row.get("pigmentation"), ("irregular",)),
+            "regression_structures": _is_atypical(row.get("regression_structures"), ("present", "blue", "white")),
+        }
+
+        mgmt = str(row.get("management") or "").lower()
+        biopsed = True if not mgmt else ("excision" in mgmt or "biopsy" in mgmt or mal == 1)
+
+        records.append(
+            _RawLesionRecord(
+                lesion_uid=f"derm7pt::{case_id}",
+                raw_patient_id=f"derm7pt::{case_id}",
+                has_explicit_patient_id=False,
+                source_dataset="derm7pt",
+                modality=modality,
+                derm_image_path=derm_path,
+                clin_image_path=clin_path,
+                age=_normalize_age(row.get("age")),
+                sex=_normalize_sex(row.get("sex")),
+                anatomical_site=site,
+                anatomical_domain=derive_anatomical_domain(site),
+                fst_clinician=None,
+                milk_tone_inverted=None,
+                biopsy_proven=biopsed,
+                malignancy_binary=mal,
+                dx_11class=dx11,
+                monet_json=None,
+                derm7pt_json=json.dumps(d7, sort_keys=True),
+                braaff_json=None,
+                has_ruler_label=False,
+            )
+        )
+    return records
+
+
+def _parse_pad_ufes_20(raw_dir: Path) -> list[_RawLesionRecord]:
+    ds_dir = raw_dir / "pad_ufes_20"
+    meta_csv = ds_dir / "metadata.csv"
+    if not meta_csv.exists():
+        return []
+    df = pd.read_csv(meta_csv)
+    lookup = _build_image_lookup(ds_dir)
+
+    # Deduplicate multi-angle smartphone images of the same lesion deterministically
+    df = df.sort_values(by=[c for c in ("patient_id", "lesion_id", "img_id") if c in df.columns])
+    seen_lesions: set[tuple[str, str]] = set()
+    records: list[_RawLesionRecord] = []
+    for _, row in df.iterrows():
+        pat_id = str(row.get("patient_id")).strip()
+        les_id = str(row.get("lesion_id")).strip()
+        if (pat_id, les_id) in seen_lesions:
+            continue
+        clin_path = _resolve_image_path(ds_dir, row.get("img_id"), lookup)
+        if clin_path is None:
+            continue
+        seen_lesions.add((pat_id, les_id))
+
+        site = _normalize_site(row.get("region"))
+        dx11 = _map_dx_to_11class(row.get("diagnostic"))
+        mal = 1 if (dx11 in MALIGNANT_11_CLASSES) else 0
+        fst = _parse_int_in_range(row.get("fitspatrick"), 1, 6)
+        biopsed = _parse_bool(row.get("biopsed"), default=False)
+
+        records.append(
+            _RawLesionRecord(
+                lesion_uid=f"pad_ufes_20::{pat_id}::{les_id}",
+                raw_patient_id=pat_id,
+                has_explicit_patient_id=True,
+                source_dataset="pad_ufes_20",
+                modality=Modality.CLINICAL,
+                derm_image_path=None,
+                clin_image_path=clin_path,
+                age=_normalize_age(row.get("age")),
+                sex=_normalize_sex(row.get("gender")),
+                anatomical_site=site,
+                anatomical_domain=derive_anatomical_domain(site),
+                fst_clinician=fst,
+                milk_tone_inverted=None,
+                biopsy_proven=biopsed,
+                malignancy_binary=mal,
+                dx_11class=dx11,
+                monet_json=None,
+                derm7pt_json=None,
+                braaff_json=None,
+                has_ruler_label=False,
+            )
+        )
+    return records
+
+
+def _parse_tier_b(raw_dir: Path) -> list[_RawLesionRecord]:
+    records: list[_RawLesionRecord] = []
+
+    # MRA-MIDAS (Paired + clinician FST)
+    midas_dir = raw_dir / "mra_midas"
+    if midas_dir.exists() and any(midas_dir.rglob("*.csv")):
+        lookup = _build_image_lookup(midas_dir)
+        for csv_path in sorted(midas_dir.rglob("*.csv")):
+            df = pd.read_csv(csv_path)
+            for idx, row in df.iterrows():
+                lid = str(row.get("lesion_id") or f"row_{idx}").strip()
+                pid = str(row.get("patient_id") or lid).strip()
+                has_pid = pd.notna(row.get("patient_id"))
+                derm_path = _resolve_image_path(midas_dir, row.get("derm_path"), lookup)
+                clin_path = _resolve_image_path(midas_dir, row.get("clin_path"), lookup)
+                if derm_path is not None and clin_path is not None:
+                    modality = Modality.PAIRED
+                elif derm_path is not None:
+                    modality = Modality.DERMOSCOPIC
+                elif clin_path is not None:
+                    modality = Modality.CLINICAL
+                else:
+                    continue
+                site = _normalize_site(row.get("anatomical_site") or row.get("site"))
+                mal = int(float(row.get("malignancy_binary", 0)))
+                records.append(
+                    _RawLesionRecord(
+                        lesion_uid=f"mra_midas::{lid}",
+                        raw_patient_id=pid,
+                        has_explicit_patient_id=has_pid,
+                        source_dataset="mra_midas",
+                        modality=modality,
+                        derm_image_path=derm_path,
+                        clin_image_path=clin_path,
+                        age=_normalize_age(row.get("age")),
+                        sex=_normalize_sex(row.get("sex")),
+                        anatomical_site=site,
+                        anatomical_domain=derive_anatomical_domain(site),
+                        fst_clinician=_parse_int_in_range(row.get("fst_clinician") or row.get("fst"), 1, 6),
+                        milk_tone_inverted=None,
+                        biopsy_proven=_parse_bool(row.get("biopsy_proven"), default=True),
+                        malignancy_binary=mal,
+                        dx_11class=_map_dx_to_11class(row.get("dx_11class") or row.get("diagnosis")),
+                        monet_json=None,
+                        derm7pt_json=None,
+                        braaff_json=None,
+                        has_ruler_label=False,
+                    )
+                )
+
+    # DDI (Clinical + grouped skin_tone 12/34/56)
+    ddi_dir = raw_dir / "ddi"
+    if ddi_dir.exists() and any(ddi_dir.rglob("*.csv")):
+        lookup = _build_image_lookup(ddi_dir)
+        for csv_path in sorted(ddi_dir.rglob("*.csv")):
+            df = pd.read_csv(csv_path)
+            for idx, row in df.iterrows():
+                lid = str(row.get("DDI_ID") or row.get("lesion_id") or f"row_{idx}").strip()
+                clin_path = _resolve_image_path(ddi_dir, row.get("DDI_file") or row.get("image_path"), lookup)
+                if clin_path is None:
+                    continue
+                site = _normalize_site(row.get("site") or row.get("anatomical_site"))
+                mal = 1 if _parse_bool(row.get("malignant"), default=False) else 0
+                records.append(
+                    _RawLesionRecord(
+                        lesion_uid=f"ddi::{lid}",
+                        raw_patient_id=f"ddi::{lid}",
+                        has_explicit_patient_id=False,
+                        source_dataset="ddi",
+                        modality=Modality.CLINICAL,
+                        derm_image_path=None,
+                        clin_image_path=clin_path,
+                        age=_normalize_age(row.get("age")),
+                        sex=_normalize_sex(row.get("sex")),
+                        anatomical_site=site,
+                        anatomical_domain=derive_anatomical_domain(site),
+                        fst_clinician=_parse_ddi_fst(row.get("skin_tone")),
+                        milk_tone_inverted=None,
+                        biopsy_proven=True,
+                        malignancy_binary=mal,
+                        dx_11class=_map_dx_to_11class(row.get("disease")),
+                        monet_json=None,
+                        derm7pt_json=None,
+                        braaff_json=None,
+                        has_ruler_label=False,
+                    )
+                )
+
+    # DDI-2 (Clinical + FST + ruler labels)
+    ddi2_dir = raw_dir / "ddi2"
+    if ddi2_dir.exists() and any(ddi2_dir.rglob("*.csv")):
+        lookup = _build_image_lookup(ddi2_dir)
+        for csv_path in sorted(ddi2_dir.rglob("*.csv")):
+            df = pd.read_csv(csv_path)
+            for idx, row in df.iterrows():
+                lid = str(row.get("lesion_id") or f"row_{idx}").strip()
+                pid = str(row.get("patient_id") or lid).strip()
+                has_pid = pd.notna(row.get("patient_id"))
+                clin_path = _resolve_image_path(ddi2_dir, row.get("image_path") or row.get("filename"), lookup)
+                if clin_path is None:
+                    continue
+                site = _normalize_site(row.get("site") or row.get("anatomical_site"))
+                mal = int(float(row.get("malignancy", row.get("malignancy_binary", 0))))
+                has_ruler = "has_ruler" in row or "ruler" in row
+                records.append(
+                    _RawLesionRecord(
+                        lesion_uid=f"ddi2::{lid}",
+                        raw_patient_id=pid,
+                        has_explicit_patient_id=has_pid,
+                        source_dataset="ddi2",
+                        modality=Modality.CLINICAL,
+                        derm_image_path=None,
+                        clin_image_path=clin_path,
+                        age=_normalize_age(row.get("age")),
+                        sex=_normalize_sex(row.get("sex")),
+                        anatomical_site=site,
+                        anatomical_domain=derive_anatomical_domain(site),
+                        fst_clinician=_parse_int_in_range(row.get("fst") or row.get("fst_clinician"), 1, 6),
+                        milk_tone_inverted=None,
+                        biopsy_proven=_parse_bool(row.get("biopsy_proven"), default=True),
+                        malignancy_binary=mal,
+                        dx_11class=_map_dx_to_11class(row.get("diagnosis")),
+                        monet_json=None,
+                        derm7pt_json=None,
+                        braaff_json=None,
+                        has_ruler_label=has_ruler,
+                    )
+                )
+    return records
+
+
+class _UnionFind:
+    def __init__(self, n: int) -> None:
+        self.parent = list(range(n))
+
+    def find(self, x: int) -> int:
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]
+            x = self.parent[x]
+        return x
+
+    def union(self, a: int, b: int) -> None:
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            if ra < rb:
+                self.parent[rb] = ra
+            else:
+                self.parent[ra] = rb
+
+
+def _deduplicate_patients(
+    records: list[_RawLesionRecord],
+    embedding_fn: Callable[[list[Path]], np.ndarray],
+) -> list[str]:
+    n = len(records)
+    uf = _UnionFind(n)
+
+    # 1. Union matching explicit (source_dataset, raw_patient_id)
+    explicit_groups: dict[tuple[str, str], int] = {}
+    for i, rec in enumerate(records):
+        if rec.has_explicit_patient_id:
+            key = (rec.source_dataset, rec.raw_patient_id)
+            if key in explicit_groups:
+                uf.union(i, explicit_groups[key])
+            else:
+                explicit_groups[key] = i
+
+    # 2. Within-modality image features (derm-to-derm ONLY, clin-to-clin ONLY)
+    unique_paths: list[Path] = []
+    seen_path_idx: dict[Path, int] = {}
+    for rec in records:
+        for p in (rec.derm_image_path, rec.clin_image_path):
+            if p is not None and p not in seen_path_idx:
+                seen_path_idx[p] = len(unique_paths)
+                unique_paths.append(p)
+
+    phashes: dict[Path, int] = {}
+    for p in unique_paths:
+        arr = np.asarray(Image.open(p).convert("RGB"))
+        phashes[p] = compute_phash_int(arr)
+
+    embs = embedding_fn(unique_paths)
+    if len(embs) != len(unique_paths):
+        raise ValueError("embedding_fn must return one vector per supplied image path.")
+    norms = np.linalg.norm(embs, axis=1, keepdims=True)
+    embs_norm = embs / np.clip(norms, 1e-8, None)
+
+    def _compare_modality_slot(slot_attr: str) -> None:
+        indices = [i for i, rec in enumerate(records) if getattr(rec, slot_attr) is not None]
+        if len(indices) < 2:
+            return
+        slot_paths = [getattr(records[i], slot_attr) for i in indices]
+        slot_hashes = [phashes[p] for p in slot_paths]
+        slot_emb_idx = [seen_path_idx[p] for p in slot_paths]
+        slot_mat = embs_norm[slot_emb_idx]
+        sim_mat = slot_mat @ slot_mat.T
+
+        for a_pos in range(len(indices)):
+            i = indices[a_pos]
+            h_i = slot_hashes[a_pos]
+            rec_i = records[i]
+            for b_pos in range(a_pos + 1, len(indices)):
+                j = indices[b_pos]
+                if uf.find(i) == uf.find(j):
+                    continue
+                if hamming_distance_64(h_i, slot_hashes[b_pos]) <= 6:
+                    uf.union(i, j)
+                    continue
+                rec_j = records[j]
+                if (
+                    float(sim_mat[a_pos, b_pos]) > 0.97
+                    and rec_i.anatomical_site == rec_j.anatomical_site
+                    and rec_i.sex != Sex.UNKNOWN
+                    and rec_i.sex == rec_j.sex
+                ):
+                    uf.union(i, j)
+
+    _compare_modality_slot("derm_image_path")
+    _compare_modality_slot("clin_image_path")
+
+    # 3. Inspect connected components and enforce integrity assertions
+    components: dict[int, list[int]] = {}
+    for i in range(n):
+        components.setdefault(uf.find(i), []).append(i)
+
+    patient_uids = [""] * n
+    for comp_indices in components.values():
+        ds_to_explicit_pids: dict[str, set[str]] = {}
+        has_any_explicit = False
+        for idx in comp_indices:
+            rec = records[idx]
+            if rec.has_explicit_patient_id:
+                has_any_explicit = True
+                ds_to_explicit_pids.setdefault(rec.source_dataset, set()).add(rec.raw_patient_id)
+
+        # Guard (a): Never merge > 1 distinct explicit patient_uid within the same dataset
+        for ds, pids in ds_to_explicit_pids.items():
+            if len(pids) > 1:
+                raise DuplicateIntegrityError(
+                    f"Duplicate chaining merged distinct explicit patient IDs in {ds}: {sorted(pids)}"
+                )
+
+        # Guard (b): Synthetic components lacking explicit IDs must have size <= 20
+        if not has_any_explicit and len(comp_indices) > 20:
+            raise DuplicateIntegrityError(
+                f"Synthetic duplicate component exceeded 20 lesions (size={len(comp_indices)})."
+            )
+
+        member_key = "|".join(sorted(records[idx].lesion_uid for idx in comp_indices))
+        digest = hashlib.sha1(member_key.encode("utf-8")).hexdigest()[:16]
+        unified_pid = f"PAT_{digest}"
+        for idx in comp_indices:
+            patient_uids[idx] = unified_pid
+
+    return patient_uids
+
+
+def _safe_stratify_targets(raw_targets: list[str], n_splits: int) -> list[str]:
+    """Avoid sklearn warnings by backing off sparse (dataset, label) strata to binary label."""
+    counts = pd.Series(raw_targets).value_counts().to_dict()
+    backed_off = [
+        t if counts[t] >= n_splits else f"sparse__{t.rsplit('__', 1)[-1]}"
+        for t in raw_targets
+    ]
+    counts2 = pd.Series(backed_off).value_counts().to_dict()
+    if any(v < n_splits for v in counts2.values()):
+        return [t.rsplit("__", 1)[-1] for t in raw_targets]
+    return backed_off
+
+
+def _assign_splits(
+    records: list[_RawLesionRecord],
+    patient_uids: list[str],
+    seed: int = 42,
+) -> list[str]:
+    n = len(records)
+    splits = [""] * n
+
+    # Any patient component touching Tier B must stay completely out of Tier A train/val (LODO)
+    tier_b_pids = {
+        patient_uids[i]
+        for i, rec in enumerate(records)
+        if rec.source_dataset.lower() in TIER_B_LODO_DATASETS
+    }
+
+    tier_a_idx = [i for i in range(n) if patient_uids[i] not in tier_b_pids]
+    tier_b_idx = [i for i in range(n) if patient_uids[i] in tier_b_pids]
+
+    if tier_a_idx:
+        a_groups = [patient_uids[i] for i in tier_a_idx]
+        n_groups = len(set(a_groups))
+        n_splits = 20 if n_groups >= 20 else max(2, n_groups)
+        raw_y = [f"{records[i].source_dataset}__{records[i].malignancy_binary}" for i in tier_a_idx]
+        y_a = _safe_stratify_targets(raw_y, n_splits=n_splits)
+        y_counts = pd.Series(y_a).value_counts()
+        if int(y_counts.max()) < n_splits:
+            splitter = GroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
+            split_iter = splitter.split(tier_a_idx, groups=a_groups)
+        else:
+            splitter = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
+            split_iter = splitter.split(tier_a_idx, y_a, a_groups)
+        for fold_idx, (_, test_pos) in enumerate(split_iter):
+            if fold_idx < 12:
+                sp = "train"
+            elif fold_idx < 14:
+                sp = "val"
+            elif fold_idx < 17:
+                sp = "cal"
+            else:
+                sp = "test"
+            for pos in test_pos:
+                splits[tier_a_idx[pos]] = sp
+
+    if tier_b_idx:
+        b_groups = [patient_uids[i] for i in tier_b_idx]
+        if len(set(b_groups)) == 1:
+            for i in tier_b_idx:
+                splits[i] = "test"
+        else:
+            raw_yb = [f"{records[i].source_dataset}__{records[i].malignancy_binary}" for i in tier_b_idx]
+            y_b = _safe_stratify_targets(raw_yb, n_splits=2)
+            sgkf_b = StratifiedGroupKFold(n_splits=2, shuffle=True, random_state=seed)
+            for fold_idx, (_, test_pos) in enumerate(sgkf_b.split(tier_b_idx, y_b, b_groups)):
+                sp = "cal" if fold_idx == 0 else "test"
+                for pos in test_pos:
+                    splits[tier_b_idx[pos]] = sp
+
+    # Biopsy gate: unbiopsied rows landing in cal/test become unbiopsied_aux (never move to train)
+    for i, rec in enumerate(records):
+        if splits[i] in {"cal", "test"} and not rec.biopsy_proven:
+            splits[i] = "unbiopsied_aux"
+
+    return splits
+
+
+def _load_dermfm_overlap_stems(overlap_dir: Optional[Path]) -> set[str]:
+    if overlap_dir is None or not overlap_dir.exists():
+        return set()
+    stems: set[str] = set()
+    for p in overlap_dir.rglob("*"):
+        if not p.is_file():
+            continue
+        if p.suffix.lower() == ".csv":
+            df = pd.read_csv(p)
+            for col in df.columns:
+                for val in df[col].dropna().astype(str):
+                    stems.add(Path(val.strip()).stem)
+        elif p.suffix.lower() == ".json":
+            obj = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(obj, list):
+                for item in obj:
+                    stems.add(Path(str(item).strip()).stem)
+        elif p.suffix.lower() == ".txt":
+            for line in p.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    stems.add(Path(line.strip()).stem)
+    return stems
+
+
+def verify_master_index_invariants(df: pd.DataFrame) -> None:
+    split_pids = {
+        sp: set(df.loc[df["split"] == sp, "patient_uid"])
+        for sp in ("train", "val", "cal", "test", "unbiopsied_aux")
+    }
+    for idx_a, s_a in enumerate(("train", "val", "cal", "test")):
+        for s_b in ("train", "val", "cal", "test")[idx_a + 1 :]:
+            overlap = split_pids[s_a] & split_pids[s_b]
+            if overlap:
+                raise AssertionError(f"Cross-split patient leakage between {s_a} and {s_b}: {overlap}")
+    if split_pids["train"] & split_pids["unbiopsied_aux"]:
+        raise AssertionError("Patient leakage between train and unbiopsied_aux.")
+    if split_pids["val"] & split_pids["unbiopsied_aux"]:
+        raise AssertionError("Patient leakage between val and unbiopsied_aux.")
+
+    eval_rows = df[df["split"].isin(["cal", "test"])]
+    if not eval_rows.empty and not bool((eval_rows["biopsy_proven"] == True).all()):  # noqa: E712
+        raise AssertionError("Unbiopsied row found in cal/test.")
+
+    tier_b_rows = df[df["source_dataset"].str.lower().isin(TIER_B_LODO_DATASETS)]
+    if not tier_b_rows.empty and set(tier_b_rows["split"]).intersection({"train", "val"}):
+        raise AssertionError("Tier B LODO dataset leaked into train/val.")
+
+    milk_rows = df[df["source_dataset"] == "milk10k"]
+    if not milk_rows.empty and milk_rows["fst_clinician"].notna().any():
+        raise AssertionError("MILK10k row populated fst_clinician.")
+
+
+def build_master_index(
+    raw_dir: Path,
+    output_parquet: Path,
+    overlap_dir: Optional[Path] = None,
+    embedding_fn: Optional[Callable[[list[Path]], np.ndarray]] = None,
+    seed: int = 42,
+) -> pd.DataFrame:
+    records: list[_RawLesionRecord] = []
+    records.extend(_parse_milk10k(raw_dir))
+    records.extend(_parse_bald(raw_dir))
+    records.extend(_parse_derm7pt(raw_dir))
+    records.extend(_parse_pad_ufes_20(raw_dir))
+    records.extend(_parse_tier_b(raw_dir))
+
+    if not records:
+        raise ValueError(f"No dataset records discovered under {raw_dir}.")
+
+    embedder = embedding_fn or default_dinov2_embedder
+    patient_uids = _deduplicate_patients(records, embedding_fn=embedder)
+    splits = _assign_splits(records, patient_uids=patient_uids, seed=seed)
+
+    validated_rows: list[dict[str, object]] = []
+    for rec, pid, sp in zip(records, patient_uids, splits):
+        model_row = MasterIndexRow(
+            lesion_uid=rec.lesion_uid,
+            patient_uid=pid,
+            has_explicit_patient_id=rec.has_explicit_patient_id,
+            source_dataset=rec.source_dataset,
+            modality=rec.modality,
+            derm_image_path=str(rec.derm_image_path) if rec.derm_image_path else None,
+            clin_image_path=str(rec.clin_image_path) if rec.clin_image_path else None,
+            age=rec.age,
+            sex=rec.sex,
+            anatomical_site=rec.anatomical_site,
+            anatomical_domain=rec.anatomical_domain,
+            fst_clinician=rec.fst_clinician,
+            milk_tone_inverted=rec.milk_tone_inverted,
+            biopsy_proven=rec.biopsy_proven,
+            malignancy_binary=rec.malignancy_binary,  # type: ignore[arg-type]
+            dx_11class=rec.dx_11class,
+            monet_json=rec.monet_json,
+            derm7pt_json=rec.derm7pt_json,
+            braaff_json=rec.braaff_json,
+            has_ruler_label=rec.has_ruler_label,
+            split=sp,  # type: ignore[arg-type]
+        )
+        validated_rows.append(model_row.model_dump(mode="json"))
+
+    df = pd.DataFrame(validated_rows)
+    verify_master_index_invariants(df)
+
+    output_parquet.parent.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(output_parquet, index=False)
+
+    # Pretraining contamination audit against DermFM-Zero SSCD overlap lists
+    default_overlap = Path("third_party/DermFM-Zero/data_deduplication/results")
+    resolved_overlap_dir = overlap_dir if overlap_dir is not None else default_overlap
+    overlap_stems = _load_dermfm_overlap_stems(resolved_overlap_dir)
+
+    flagged_eval_uids: list[str] = []
+    if overlap_stems:
+        for row in validated_rows:
+            if row["split"] not in {"cal", "test"}:
+                continue
+            row_stems = {
+                Path(str(p)).stem
+                for p in (row.get("derm_image_path"), row.get("clin_image_path"))
+                if p
+            }
+            if row_stems & overlap_stems:
+                flagged_eval_uids.append(str(row["lesion_uid"]))
+
+    overlap_report = {
+        "overlap_dir": str(resolved_overlap_dir),
+        "overlap_stems_loaded": len(overlap_stems),
+        "flagged_eval_lesion_uids": flagged_eval_uids,
+    }
+    (output_parquet.parent / "dermfm_pretraining_overlaps.json").write_text(
+        json.dumps(overlap_report, indent=2),
+        encoding="utf-8",
+    )
+    clean_eval_df = df[~df["lesion_uid"].isin(set(flagged_eval_uids))].copy()
+    clean_eval_df.to_parquet(output_parquet.parent / "master_index_clean_eval.parquet", index=False)
+
+    return df
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Build deduplicated, patient-isolated, LODO-enforced master_index.parquet."
+    )
+    parser.add_argument("--raw-dir", type=Path, default=Path("data/raw"))
+    parser.add_argument("--output-parquet", type=Path, default=Path("data/processed/master_index.parquet"))
+    parser.add_argument("--overlap-dir", type=Path, default=None)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args(argv)
+
+    df = build_master_index(
+        raw_dir=args.raw_dir,
+        output_parquet=args.output_parquet,
+        overlap_dir=args.overlap_dir,
+        seed=args.seed,
+    )
+    print(json.dumps({"total_rows": len(df), "splits": df["split"].value_counts().to_dict()}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

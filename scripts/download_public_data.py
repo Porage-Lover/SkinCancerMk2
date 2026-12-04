@@ -1,0 +1,375 @@
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+from typing import Any, Optional
+
+import requests
+from requests.auth import HTTPBasicAuth
+
+logger = logging.getLogger(__name__)
+
+ISIC_COLLECTIONS_URL = "https://api.isic-archive.com/api/v2/collections/?limit=200"
+MILK10K_TRAIN_DOI = "10.34970/648456"
+MILK10K_BENCHMARK_DOI = "10.34970/262082"
+BALD_ISIC_DOI = "10.34970/669187"
+BALD_GITHUB_RAW_URL = (
+    "https://raw.githubusercontent.com/kittler/BALD/main/BALD_metadata_with_annotations_isic.csv"
+)
+DERM7PT_RELEASE_URL = "https://derm.cs.sfu.ca/files/release_v0.zip"
+PAD_UFES_20_ZIP_URL = (
+    "https://prod-dcd-datasets-cache-zipfiles.s3.eu-west-1.amazonaws.com/zr7vgbcyr2-1.zip"
+)
+
+TIER_B_INSTRUCTIONS: dict[str, dict[str, str]] = {
+    "mra_midas": {
+        "doi": "10.71718/15nz-jv40",
+        "source": "Stanford AIMI / Redivis (MRA-MIDAS)",
+        "instructions": "Download approved MRA-MIDAS archive into data/raw/mra_midas/ (metadata CSV + images).",
+    },
+    "ddi": {
+        "doi": "10.71718/kqee-3z39",
+        "source": "Stanford AIMI / ddi-dataset.github.io (DDI)",
+        "instructions": "Download approved DDI archive into data/raw/ddi/ (ddi_metadata.csv + images/).",
+    },
+    "ddi2": {
+        "doi": "10.57761/pgwn-6b62",
+        "source": "Stanford AIMI / Redivis (DDI-2)",
+        "instructions": "Download approved DDI-2 archive into data/raw/ddi2/ (metadata CSV + images/).",
+    },
+}
+
+
+class Derm7ptAuthRequiredError(RuntimeError):
+    """Raised when Derm7pt is not cached locally and neither credentials nor archive path exist."""
+
+
+def _normalize_doi(raw_doi: Optional[str]) -> str:
+    if not raw_doi:
+        return ""
+    cleaned = raw_doi.strip().lower()
+    for prefix in ("https://doi.org/", "http://doi.org/", "doi:"):
+        if cleaned.startswith(prefix):
+            cleaned = cleaned[len(prefix) :]
+    return cleaned.strip("/")
+
+
+def resolve_isic_collection_id(
+    doi_suffix: str,
+    session: Optional[requests.Session] = None,
+) -> int:
+    """Resolve an ISIC Archive collection integer ID from its DOI suffix."""
+    target = _normalize_doi(doi_suffix)
+    http = session or requests.Session()
+    next_url: Optional[str] = ISIC_COLLECTIONS_URL
+    while next_url:
+        resp = http.get(next_url, timeout=30)
+        resp.raise_for_status()
+        payload = resp.json()
+        for coll in payload.get("results", []):
+            if _normalize_doi(coll.get("doi")) == target:
+                return int(coll["id"])
+        next_url = payload.get("next")
+    raise LookupError(f"ISIC collection with DOI '{doi_suffix}' was not found.")
+
+
+def _isic_env(raw_dir: Path) -> dict[str, str]:
+    xdg_root = raw_dir / ".xdg_data"
+    xdg_root.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env.setdefault("XDG_DATA_HOME", str(xdg_root))
+    env.setdefault("XDG_CONFIG_HOME", str(xdg_root))
+    env.setdefault("XDG_CACHE_HOME", str(xdg_root))
+    return env
+
+
+def _run_isic_download(collection_id: int, out_dir: Path, raw_dir: Path, limit: int = 0) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    isic_bin = Path(sys.executable).with_name("isic")
+    cmd = [str(isic_bin), "image", "download", "-c", str(collection_id)]
+    if limit > 0:
+        cmd.extend(["-l", str(limit)])
+    cmd.append(str(out_dir))
+    subprocess.run(cmd, env=_isic_env(raw_dir), check=True)
+
+
+def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_resolved = dest_dir.resolve()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for member in zf.infolist():
+            member_path = (dest_dir / member.filename).resolve()
+            if not (member_path == dest_resolved or str(member_path).startswith(str(dest_resolved) + os.sep)):
+                raise ValueError(f"Blocked unsafe zip path traversal entry: {member.filename}")
+        zf.extractall(dest_dir)
+
+
+def _safe_extract_tar(tar_path: Path, dest_dir: Path) -> None:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_resolved = dest_dir.resolve()
+    with tarfile.open(tar_path, "r:*") as tf:
+        for member in tf.getmembers():
+            member_path = (dest_dir / member.name).resolve()
+            if not (member_path == dest_resolved or str(member_path).startswith(str(dest_resolved) + os.sep)):
+                raise ValueError(f"Blocked unsafe tar path traversal entry: {member.name}")
+        tf.extractall(dest_dir, filter="data")
+
+
+def _flatten_single_wrapper_dir(dest_dir: Path, expected_rel: str) -> None:
+    """If archive extracted into dest_dir/<wrapper>/<expected_rel>, promote contents cleanly."""
+    if (dest_dir / expected_rel).exists():
+        return
+    subdirs = [p for p in dest_dir.iterdir() if p.is_dir() and not p.name.startswith("__MACOSX")]
+    if len(subdirs) == 1 and (subdirs[0] / expected_rel).exists():
+        wrapper = subdirs[0]
+        for item in list(wrapper.iterdir()):
+            target = dest_dir / item.name
+            if not target.exists():
+                shutil.move(str(item), str(target))
+        if not any(wrapper.iterdir()):
+            wrapper.rmdir()
+
+
+def _stream_download(
+    url: str,
+    dest_path: Path,
+    auth: Optional[HTTPBasicAuth] = None,
+    session: Optional[requests.Session] = None,
+) -> Path:
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    http = session or requests.Session()
+    with http.get(url, auth=auth, stream=True, timeout=120) as resp:
+        resp.raise_for_status()
+        with dest_path.open("wb") as handle:
+            for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                if chunk:
+                    handle.write(chunk)
+    return dest_path
+
+
+def extract_nested_zips(target_dir: Path) -> list[Path]:
+    """Unpack nested image zips (e.g. PAD-UFES-20 imgs_part_*.zip) into target_dir/images/."""
+    extracted: list[Path] = []
+    images_dir = target_dir / "images"
+    for nested in sorted(target_dir.rglob("*.zip")):
+        if nested.name.startswith("imgs_part_") or "image" in nested.name.lower():
+            _safe_extract_zip(nested, images_dir)
+        else:
+            _safe_extract_zip(nested, target_dir)
+        extracted.append(nested)
+    return extracted
+
+
+def fetch_milk10k(raw_dir: Path, limit: int = 0, dry_run: bool = False) -> dict[str, Any]:
+    target = raw_dir / "milk10k"
+    train_dir = target / "train_isic"
+    bench_dir = target / "benchmark_isic"
+    if (train_dir / "metadata.csv").exists() and (bench_dir / "metadata.csv").exists():
+        return {"dataset": "milk10k", "status": "READY", "path": str(target)}
+    if dry_run:
+        return {
+            "dataset": "milk10k",
+            "status": "DRY_RUN_PLANNED",
+            "dois": [MILK10K_TRAIN_DOI, MILK10K_BENCHMARK_DOI],
+            "path": str(target),
+        }
+
+    train_id = resolve_isic_collection_id(MILK10K_TRAIN_DOI)
+    bench_id = resolve_isic_collection_id(MILK10K_BENCHMARK_DOI)
+    _run_isic_download(train_id, train_dir, raw_dir, limit=limit)
+    _run_isic_download(bench_id, bench_dir, raw_dir, limit=limit)
+    return {
+        "dataset": "milk10k",
+        "status": "DOWNLOADED",
+        "collection_ids": [train_id, bench_id],
+        "path": str(target),
+    }
+
+
+def fetch_bald(raw_dir: Path, limit: int = 0, dry_run: bool = False) -> dict[str, Any]:
+    target = raw_dir / "bald"
+    isic_dir = target / "isic"
+    ann_csv = target / "github_annotations" / "BALD_metadata_with_annotations_isic.csv"
+    if (isic_dir / "metadata.csv").exists() and ann_csv.exists():
+        return {"dataset": "bald", "status": "READY", "path": str(target)}
+    if dry_run:
+        return {
+            "dataset": "bald",
+            "status": "DRY_RUN_PLANNED",
+            "dois": [BALD_ISIC_DOI],
+            "annotations_url": BALD_GITHUB_RAW_URL,
+            "path": str(target),
+        }
+
+    coll_id = resolve_isic_collection_id(BALD_ISIC_DOI)
+    _run_isic_download(coll_id, isic_dir, raw_dir, limit=limit)
+    _stream_download(BALD_GITHUB_RAW_URL, ann_csv)
+    return {
+        "dataset": "bald",
+        "status": "DOWNLOADED",
+        "collection_id": coll_id,
+        "path": str(target),
+    }
+
+
+def fetch_derm7pt(
+    raw_dir: Path,
+    derm7pt_zip: Optional[Path] = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    target = raw_dir / "derm7pt"
+    if (target / "meta" / "meta.csv").exists():
+        return {"dataset": "derm7pt", "status": "READY", "path": str(target)}
+
+    env_archive = os.environ.get("DERM7PT_ARCHIVE_PATH")
+    archive_path = Path(derm7pt_zip) if derm7pt_zip is not None else (Path(env_archive) if env_archive else None)
+    user = os.environ.get("DERM7PT_USER")
+    password = os.environ.get("DERM7PT_PASS")
+
+    if dry_run:
+        return {
+            "dataset": "derm7pt",
+            "status": "DRY_RUN_PLANNED",
+            "has_archive": bool(archive_path and archive_path.exists()),
+            "has_credentials": bool(user and password),
+            "path": str(target),
+        }
+
+    if archive_path is not None and archive_path.exists():
+        if archive_path.suffix == ".zip":
+            _safe_extract_zip(archive_path, target)
+        else:
+            _safe_extract_tar(archive_path, target)
+        _flatten_single_wrapper_dir(target, "meta/meta.csv")
+        if not (target / "meta" / "meta.csv").exists():
+            raise FileNotFoundError(f"Extracted archive {archive_path} did not contain meta/meta.csv.")
+        return {"dataset": "derm7pt", "status": "READY", "path": str(target)}
+
+    if user and password:
+        downloaded = _stream_download(
+            DERM7PT_RELEASE_URL,
+            target / "release_v0.zip",
+            auth=HTTPBasicAuth(user, password),
+        )
+        _safe_extract_zip(downloaded, target)
+        _flatten_single_wrapper_dir(target, "meta/meta.csv")
+        return {"dataset": "derm7pt", "status": "DOWNLOADED", "path": str(target)}
+
+    raise Derm7ptAuthRequiredError(
+        "Derm7pt requires SFU portal registration (CC BY-NC-ND 4.0 at https://derm.cs.sfu.ca/). "
+        "Set DERM7PT_USER and DERM7PT_PASS, or pass --derm7pt-zip /path/to/release_v0.zip."
+    )
+
+
+def fetch_pad_ufes_20(raw_dir: Path, dry_run: bool = False) -> dict[str, Any]:
+    target = raw_dir / "pad_ufes_20"
+    if (target / "metadata.csv").exists() and any(target.rglob("*.png")):
+        return {"dataset": "pad_ufes_20", "status": "READY", "path": str(target)}
+    if dry_run:
+        return {
+            "dataset": "pad_ufes_20",
+            "status": "DRY_RUN_PLANNED",
+            "url": PAD_UFES_20_ZIP_URL,
+            "path": str(target),
+        }
+
+    outer_zip = _stream_download(PAD_UFES_20_ZIP_URL, target / "zr7vgbcyr2-1.zip")
+    _safe_extract_zip(outer_zip, target)
+    _flatten_single_wrapper_dir(target, "metadata.csv")
+    extract_nested_zips(target)
+    return {"dataset": "pad_ufes_20", "status": "DOWNLOADED", "path": str(target)}
+
+
+def verify_tier_b_plugin(raw_dir: Path, dataset_name: str) -> dict[str, Any]:
+    """Verify manually ingested Stanford AIMI / Redivis Tier B external LODO directories."""
+    key = dataset_name.lower()
+    if key not in TIER_B_INSTRUCTIONS:
+        raise ValueError(f"Unknown Tier B dataset: {dataset_name}")
+
+    target = raw_dir / key
+    has_csv = target.exists() and any(target.rglob("*.csv"))
+    has_images = target.exists() and any(
+        p.suffix.lower() in {".jpg", ".jpeg", ".png"} for p in target.rglob("*") if p.is_file()
+    )
+    info = TIER_B_INSTRUCTIONS[key]
+    if has_csv and has_images:
+        return {
+            "dataset": key,
+            "status": "READY",
+            "role": "LODO_EXTERNAL_EVAL_ONLY",
+            "doi": info["doi"],
+            "path": str(target),
+        }
+    return {
+        "dataset": key,
+        "status": "MISSING_AWAITING_APPROVAL",
+        "role": "LODO_EXTERNAL_EVAL_ONLY",
+        "doi": info["doi"],
+        "source": info["source"],
+        "instructions": info["instructions"],
+        "path": str(target),
+    }
+
+
+def run_downloads(
+    raw_dir: Path,
+    datasets: list[str],
+    derm7pt_zip: Optional[Path] = None,
+    limit: int = 0,
+    dry_run: bool = False,
+) -> list[dict[str, Any]]:
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    results: list[dict[str, Any]] = []
+    for ds in datasets:
+        name = ds.lower()
+        if name == "milk10k":
+            results.append(fetch_milk10k(raw_dir, limit=limit, dry_run=dry_run))
+        elif name == "bald":
+            results.append(fetch_bald(raw_dir, limit=limit, dry_run=dry_run))
+        elif name == "derm7pt":
+            results.append(fetch_derm7pt(raw_dir, derm7pt_zip=derm7pt_zip, dry_run=dry_run))
+        elif name == "pad_ufes_20":
+            results.append(fetch_pad_ufes_20(raw_dir, dry_run=dry_run))
+        elif name in TIER_B_INSTRUCTIONS:
+            results.append(verify_tier_b_plugin(raw_dir, name))
+        else:
+            raise ValueError(f"Unsupported dataset: {ds}")
+    return results
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Download Tier A public dermatology datasets and verify Tier B LODO plug-ins."
+    )
+    parser.add_argument("--raw-dir", type=Path, default=Path("data/raw"))
+    parser.add_argument(
+        "--datasets",
+        nargs="+",
+        default=["milk10k", "bald", "derm7pt", "pad_ufes_20", "mra_midas", "ddi", "ddi2"],
+    )
+    parser.add_argument("--derm7pt-zip", type=Path, default=None)
+    parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+
+    summary = run_downloads(
+        raw_dir=args.raw_dir,
+        datasets=args.datasets,
+        derm7pt_zip=args.derm7pt_zip,
+        limit=args.limit,
+        dry_run=args.dry_run,
+    )
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
