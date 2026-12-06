@@ -55,19 +55,28 @@ REDIVIS_DATASETS: dict[str, dict[str, Any]] = {
     "mra_midas": {
         "env_var": "REDIVIS_MRA_MIDAS_REF",
         "doi": "10.71718/15nz-jv40",
-        "candidate_refs": ["stanfordaimi.mra_midas", "stanford.mra_midas", "stanford.mra-midas"],
+        "candidate_refs": [
+            "aimi.mra_midas_multimodal_image_dataset_for_ai_based_skin_cancer:dpx2:v1_0",
+            "aimi.mra_midas_multimodal_image_dataset_for_ai_based_skin_cancer:dpx2",
+        ],
         "archive_tokens": ("mra_midas", "mra-midas", "midas"),
     },
     "ddi": {
         "env_var": "REDIVIS_DDI_REF",
         "doi": "10.71718/kqee-3z39",
-        "candidate_refs": ["stanfordaimi.ddi", "stanford.ddi", "stanford.3r16-5mby7gfer"],
+        "candidate_refs": [
+            "aimi.ddi_diverse_dermatology_images:3r16:v1_0",
+            "aimi.ddi_diverse_dermatology_images:3r16",
+        ],
         "archive_tokens": ("ddi_", "ddi-", "ddi.zip", "ddi_dataset"),
     },
     "ddi2": {
         "env_var": "REDIVIS_DDI2_REF",
         "doi": "10.57761/pgwn-6b62",
-        "candidate_refs": ["stanfordaimi.ddi2", "stanford.ddi2", "stanford.ddi_2"],
+        "candidate_refs": [
+            "aimi.ddi2_diverse_dermatology_images_2:6f7f:v1_0",
+            "aimi.ddi2_diverse_dermatology_images_2:6f7f",
+        ],
         "archive_tokens": ("ddi2", "ddi-2", "ddi_2"),
     },
 }
@@ -374,25 +383,11 @@ def _resolve_redivis_dataset(dataset_name: str):
     override = os.environ.get(spec["env_var"])
     candidates = ([override] if override else []) + list(spec["candidate_refs"])
 
-    # Also attempt DOI redirect discovery -> Redivis URL slug
-    try:
-        resp = requests.head(f"https://doi.org/{spec['doi']}", allow_redirects=True, timeout=15)
-        final_url = resp.url or ""
-        if "redivis.com" in final_url and "/datasets/" in final_url:
-            parts = [p for p in final_url.split("/") if p]
-            if "datasets" in parts:
-                ds_slug = parts[parts.index("datasets") + 1]
-                candidates.insert(0, f"stanfordaimi.{ds_slug}")
-                candidates.insert(1, f"stanford.{ds_slug}")
-    except Exception:
-        pass
-
     for ref in candidates:
+        if not ref:
+            continue
         try:
-            owner, ds_name = ref.split(".", 1)
-            ds = redivis.organization(owner).dataset(ds_name)
-            if ds.exists():
-                return ds
+            return redivis.dataset(ref).get()
         except Exception:
             continue
     raise LookupError(
@@ -411,35 +406,58 @@ def fetch_or_verify_tier_b(
         raise ValueError(f"Unknown Tier B dataset: {dataset_name}")
 
     status = verify_tier_b_plugin(raw_dir, key)
-    if status["status"] == "READY":
-        return status
     if dry_run:
         return status
 
     _extract_local_tier_b_archives(raw_dir, key)
+    target = raw_dir / key
+    in_progress_marker = target / ".redivis_in_progress"
+    complete_marker = target / ".redivis_complete.json"
     status = verify_tier_b_plugin(raw_dir, key)
-    if status["status"] == "READY":
+    if status["status"] == "READY" and (
+        not os.environ.get("REDIVIS_API_TOKEN")
+        or complete_marker.exists()
+        or not in_progress_marker.exists()
+    ):
         return status
 
     if os.environ.get("REDIVIS_API_TOKEN"):
-        target = raw_dir / key
         target.mkdir(parents=True, exist_ok=True)
         images_dir = target / "images"
         images_dir.mkdir(parents=True, exist_ok=True)
+        in_progress_marker.write_text("in_progress\n", encoding="utf-8")
         try:
             ds = _resolve_redivis_dataset(key)
+            downloaded_tables: list[str] = []
+            expected_file_count = 0
             for table in ds.list_tables():
-                safe_name = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in table.name)
-                try:
-                    files = list(table.list_files(max_results=5))
-                except Exception:
-                    files = []
-                if files:
-                    table.download_files(path=str(images_dir), overwrite=True)
+                table.get()
+                props = table.properties or {}
+                is_file_index = bool(props.get("isFileIndex"))
+                if is_file_index:
+                    expected_file_count += int(props.get("numRows") or 0)
+                    table.to_directory().download(path=str(images_dir), overwrite=True)
                 else:
-                    table.download(path=str(target / f"{safe_name}.csv"), format="csv", overwrite=True)
+                    safe_name = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in table.name)
+                    df = table.to_pandas_dataframe(dtype_backend="numpy_nullable")
+                    csv_path = target / f"{safe_name}.csv"
+                    df.to_csv(csv_path, index=False)
+                    downloaded_tables.append(csv_path.name)
+            complete_marker.write_text(
+                json.dumps(
+                    {
+                        "qualified_reference": ds.qualified_reference,
+                        "tables": downloaded_tables,
+                        "expected_files": expected_file_count,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            if in_progress_marker.exists():
+                in_progress_marker.unlink()
         except Exception as exc:
-            logger.warning("Redivis API download for %s did not complete: %s", key, exc)
+            logger.error("Redivis API download for %s failed: %s", key, exc)
 
     return verify_tier_b_plugin(raw_dir, key)
 

@@ -65,6 +65,7 @@ class MasterIndexDataset(Dataset):
         # MONET + ruler QC targets
         monet_target = np.zeros(7, dtype=np.float32)
         monet_mask = np.zeros(7, dtype=np.float32)
+        ruler_val = 0.0
         monet_str = row.get("monet_json")
         if pd.notna(monet_str) and str(monet_str).strip():
             parsed = json.loads(str(monet_str))
@@ -72,6 +73,8 @@ class MasterIndexDataset(Dataset):
                 if k_name in parsed:
                     monet_target[k_idx] = float(parsed[k_name])
                     monet_mask[k_idx] = 1.0
+            if "ruler" in parsed:
+                ruler_val = float(parsed["ruler"])
 
         # Derm7pt targets
         d7_target = np.zeros(len(DERM7PT_NAMES), dtype=np.float32)
@@ -118,7 +121,7 @@ class MasterIndexDataset(Dataset):
             "y_11class": torch.tensor(y_11, dtype=torch.long),
             "monet_target": torch.from_numpy(monet_target),
             "monet_mask": torch.from_numpy(monet_mask),
-            "ruler_target": torch.tensor(0.0, dtype=torch.float32),
+            "ruler_target": torch.tensor(ruler_val, dtype=torch.float32),
             "has_ruler_label": torch.tensor(bool(row.get("has_ruler_label", False)), dtype=torch.bool),
             "d7_target": torch.from_numpy(d7_target),
             "d7_mask": torch.from_numpy(d7_mask),

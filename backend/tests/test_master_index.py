@@ -547,3 +547,199 @@ def test_download_public_data_dry_run_auth_and_extractors(tmp_path: Path):
     (ddi_dir / "images" / "000001.png").write_bytes(b"img")
     ready = verify_tier_b_plugin(raw_dir, "ddi")
     assert ready["status"] == "READY"
+
+
+def test_real_redivis_tier_b_schemas_multi_lesion_and_cropped_lookup(tmp_path: Path):
+    raw_dir = tmp_path / "raw"
+
+    # 1. MRA-MIDAS: 1 midas_record_id owning 2 biopsied lesions + 1 control lesion, plus ignored file-index CSV
+    midas_img_dir = raw_dir / "mra_midas" / "images"
+    midas_img_dir.mkdir(parents=True, exist_ok=True)
+    # _cropped.jpg lookup from uncropped CSV filename, plus .jpeg -> .jpg matching
+    _write_rgb(midas_img_dir / "s-prd-1001_cropped.jpg", _make_distinct_pattern(101, vignette=True))
+    _write_rgb(midas_img_dir / "s-prd-1002.jpg", _make_distinct_pattern(102, vignette=False))
+    _write_rgb(midas_img_dir / "s-prd-1003.jpg", _make_distinct_pattern(103, vignette=True))
+    _write_rgb(midas_img_dir / "s-prd-1004.jpg", _make_distinct_pattern(104, vignette=False))
+    _write_rgb(midas_img_dir / "s-prd-1005.jpg", _make_distinct_pattern(105, vignette=False))
+
+    midas_rows = [
+        # Lesion 1: nasal bridge BCC (dscope + 6in)
+        {
+            "_unnamed_var": 1,
+            "midas_record_id": 5,
+            "midas_file_name": "s-prd-1001.jpg",
+            "midas_iscontrol": "no",
+            "midas_distance": "dscope",
+            "midas_location": "nasal bridge",
+            "midas_path": "malignant- bcc",
+            "midas_gender": "male",
+            "midas_age": 72,
+            "midas_fitzpatrick": "ii fair skin, blue eyes",
+            "midas_melanoma": "no",
+            "length__mm_": 4.0,
+            "width__mm_": 3.0,
+        },
+        {
+            "_unnamed_var": 2,
+            "midas_record_id": 5,
+            "midas_file_name": "s-prd-1002.jpeg",
+            "midas_iscontrol": "no",
+            "midas_distance": "6in",
+            "midas_location": "nasal bridge",
+            "midas_path": "malignant- bcc",
+            "midas_gender": "male",
+            "midas_age": 72,
+            "midas_fitzpatrick": "ii fair skin, blue eyes",
+            "midas_melanoma": "no",
+            "length__mm_": 4.0,
+            "width__mm_": 3.0,
+        },
+        # Lesion 2: back nevus (dscope + 1ft)
+        {
+            "_unnamed_var": 3,
+            "midas_record_id": 5,
+            "midas_file_name": "s-prd-1003.jpg",
+            "midas_iscontrol": "no",
+            "midas_distance": "dscope",
+            "midas_location": "upper back",
+            "midas_path": "benign-melanocytic nevus",
+            "midas_gender": "male",
+            "midas_age": 72,
+            "midas_fitzpatrick": "iv light brown skin",
+            "midas_melanoma": "no",
+            "length__mm_": 5.0,
+            "width__mm_": 5.0,
+        },
+        {
+            "_unnamed_var": 4,
+            "midas_record_id": 5,
+            "midas_file_name": "s-prd-1004.jpg",
+            "midas_iscontrol": "no",
+            "midas_distance": "1ft",
+            "midas_location": "upper back",
+            "midas_path": "benign-melanocytic nevus",
+            "midas_gender": "male",
+            "midas_age": 72,
+            "midas_fitzpatrick": "iv light brown skin",
+            "midas_melanoma": "no",
+            "length__mm_": 5.0,
+            "width__mm_": 5.0,
+        },
+        # Lesion 3: unbiopsied control lesion on forearm
+        {
+            "_unnamed_var": 5,
+            "midas_record_id": 5,
+            "midas_file_name": "s-prd-1005.jpeg",
+            "midas_iscontrol": "yes",
+            "midas_distance": "n/a - virtual",
+            "midas_location": "left forearm",
+            "midas_path": None,
+            "midas_gender": "male",
+            "midas_age": 72,
+            "midas_fitzpatrick": "ii fair skin, blue eyes",
+            "midas_melanoma": "no",
+            "length__mm_": 2.0,
+            "width__mm_": 2.0,
+        },
+    ]
+    pd.DataFrame(midas_rows).to_csv(raw_dir / "mra_midas" / "release_midas.csv", index=False)
+    # Ignored file-index CSV
+    pd.DataFrame({"file_id": ["v8fq.1"], "file_name": ["s-prd-1001_cropped.jpg"], "size": [123]}).to_csv(
+        raw_dir / "mra_midas" / "data.csv", index=False
+    )
+
+    # 2. DDI-2: Final_DDI2_Asian_Spreadsheet schema
+    ddi2_img_dir = raw_dir / "ddi2" / "images"
+    ddi2_img_dir.mkdir(parents=True, exist_ok=True)
+    _write_rgb(ddi2_img_dir / "1638605_cropped.jpg", _make_distinct_pattern(201))
+    _write_rgb(ddi2_img_dir / "368748426.jpg", _make_distinct_pattern(202))
+    _write_rgb(ddi2_img_dir / "161477305_cropped.jpg", _make_distinct_pattern(203))
+
+    ddi2_rows = [
+        {
+            "deidentified_patient_id": 458,
+            "photo_id": "1638605",
+            "fitzpatrick_skin_type": "3, 4",
+            "anatomical_site_detailed": "Left palm",
+            "anatomical_site_general": "Upper Limb",
+            "diagnosis_detailed": "Squamous cell carcinoma",
+            "diagnosis_general": "Squamous cell carcinoma",
+            "benign_malignant": "malignant",
+            "extra_markings": "marker, ruler",
+            "sex": "Male",
+        },
+        {
+            "deidentified_patient_id": 820,
+            "photo_id": "368748426",
+            "fitzpatrick_skin_type": "5",
+            "anatomical_site_detailed": "Right fourth toenail",
+            "anatomical_site_general": "Lower Limb",
+            "diagnosis_detailed": "Acral junctional melanocytic nevus",
+            "diagnosis_general": "Benign acral nevus",
+            "benign_malignant": "benign",
+            "extra_markings": "none",
+            "sex": "Female",
+        },
+        {
+            "deidentified_patient_id": 821,
+            "photo_id": "161477305_cropped",
+            "fitzpatrick_skin_type": "4",
+            "anatomical_site_detailed": "Right cheek",
+            "anatomical_site_general": "Head and Neck",
+            "diagnosis_detailed": "Acanthosis nigricans",
+            "diagnosis_general": "Acanthosis nigricans",
+            "benign_malignant": "benign",
+            "extra_markings": "ruler",
+            "sex": "Female",
+        },
+    ]
+    pd.DataFrame(ddi2_rows).to_csv(raw_dir / "ddi2" / "Final_DDI2_Asian_Spreadsheet.csv", index=False)
+
+    out_parquet = tmp_path / "processed" / "master_index.parquet"
+    df = build_master_index(
+        raw_dir=raw_dir,
+        output_parquet=out_parquet,
+        embedding_fn=_orthogonal_embedder,
+    )
+
+    assert len(df) == 6
+    for record in df.to_dict(orient="records"):
+        cleaned = {k: (None if pd.isna(v) else v) for k, v in record.items()}
+        MasterIndexRow.model_validate(cleaned)
+
+    midas_df = df[df["source_dataset"] == "mra_midas"].copy()
+    assert len(midas_df) == 3
+    assert midas_df["patient_uid"].nunique() == 1
+    assert set(midas_df["dx_11class"].dropna()) == {"bcc", "nv"}
+    bcc_row = midas_df[midas_df["dx_11class"] == "bcc"].iloc[0]
+    assert bcc_row["malignancy_binary"] == 1
+    assert bcc_row["modality"] == "paired"
+    assert bcc_row["fst_clinician"] == 2
+    assert bcc_row["split"] in {"cal", "test"}
+
+    nv_row = midas_df[midas_df["dx_11class"] == "nv"].iloc[0]
+    assert nv_row["malignancy_binary"] == 0
+    assert nv_row["fst_clinician"] == 4
+    assert nv_row["split"] in {"cal", "test"}
+
+    ctrl_row = midas_df[midas_df["biopsy_proven"] == False].iloc[0]  # noqa: E712
+    assert ctrl_row["split"] == "unbiopsied_aux"
+
+    ddi2_df = df[df["source_dataset"] == "ddi2"].set_index("lesion_uid")
+    assert len(ddi2_df) == 3
+    r_palm = ddi2_df.loc["ddi2::1638605"]
+    assert pd.isna(r_palm["fst_clinician"])
+    assert r_palm["anatomical_site"] == "palm"
+    assert r_palm["anatomical_domain"] == "ACRAL_GLABROUS"
+    assert r_palm["malignancy_binary"] == 1
+    assert r_palm["has_ruler_label"] == True  # noqa: E712
+    monet_palm = json.loads(r_palm["monet_json"])
+    assert monet_palm["ruler"] == 1.0
+    assert monet_palm["skin_markings_pen_ink_purple_pen"] == 1.0
+
+    r_nail = ddi2_df.loc["ddi2::368748426"]
+    assert r_nail["fst_clinician"] == 5
+    assert r_nail["anatomical_site"] == "subungual"
+    assert r_nail["anatomical_domain"] == "OUT_OF_SCOPE_NAIL_MUCOSAL"
+    assert r_nail["malignancy_binary"] == 0
+    assert json.loads(r_nail["monet_json"])["ruler"] == 0.0
