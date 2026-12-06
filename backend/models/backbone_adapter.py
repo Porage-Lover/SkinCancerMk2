@@ -11,9 +11,12 @@ import timm
 import torch
 import torch.nn as nn
 from PIL import Image
+from dotenv import load_dotenv
 from torchvision import transforms
 
 from backend.core.schemas import BackboneId
+
+load_dotenv()
 
 logger = logging.getLogger(__name__)
 

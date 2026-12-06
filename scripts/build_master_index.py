@@ -221,7 +221,7 @@ def _normalize_site(raw: object, default_site: AnatomicalSite = AnatomicalSite.O
         return AnatomicalSite.PALM
     if "sole" in s or "plantar" in s or "acral" in s:
         return AnatomicalSite.SOLE
-    if any(tok in s for tok in ("torso", "trunk", "chest", "back", "abdomen", "flank")):
+    if any(tok in s for tok in ("torso", "trunk", "chest", "back", "abdomen", "flank", "buttock")):
         return AnatomicalSite.TORSO
     if any(tok in s for tok in ("head", "neck", "face", "scalp", "ear", "nose", "cheek", "forehead")):
         return AnatomicalSite.HEAD_NECK
@@ -305,6 +305,8 @@ def _map_dx_to_11class(raw_dx: object) -> Optional[DX11Class]:
         return DX11Class.VASC
     if "inflam" in s or s == "inf":
         return DX11Class.INF
+    if "melanosis" in s:
+        return DX11Class.BEN_OTH
     return None
 
 
@@ -319,9 +321,18 @@ def _build_image_lookup(root: Path) -> dict[str, Path]:
     lookup: dict[str, Path] = {}
     if not root.exists():
         return lookup
+    images_root = root / "images"
     for p in root.rglob("*"):
         if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS:
+            rel_root = p.relative_to(root).as_posix()
+            lookup.setdefault(rel_root, p)
+            lookup.setdefault(rel_root.lower(), p)
+            if images_root.exists() and p.is_relative_to(images_root):
+                rel_img = p.relative_to(images_root).as_posix()
+                lookup.setdefault(rel_img, p)
+                lookup.setdefault(rel_img.lower(), p)
             lookup.setdefault(p.name, p)
+            lookup.setdefault(p.name.lower(), p)
             lookup.setdefault(p.stem, p)
     return lookup
 
@@ -329,14 +340,15 @@ def _build_image_lookup(root: Path) -> dict[str, Path]:
 def _resolve_image_path(root: Path, ref: object, lookup: dict[str, Path]) -> Optional[Path]:
     if ref is None or (isinstance(ref, float) and np.isnan(ref)):
         return None
-    s = str(ref).strip()
+    s = str(ref).strip().replace("\\", "/")
     if not s:
         return None
-    direct = root / s
-    if direct.exists() and direct.is_file():
-        return direct
-    if s in lookup:
-        return lookup[s]
+    for candidate in (root / s, root / "images" / s):
+        if candidate.exists() and candidate.is_file():
+            return candidate
+    for key in (s, s.lower()):
+        if key in lookup:
+            return lookup[key]
     stem = Path(s).stem
     return lookup.get(stem)
 
@@ -642,6 +654,71 @@ def _parse_tier_b(raw_dir: Path) -> list[_RawLesionRecord]:
         lookup = _build_image_lookup(midas_dir)
         for csv_path in sorted(midas_dir.rglob("*.csv")):
             df = pd.read_csv(csv_path)
+            if "midas_record_id" in df.columns:
+                for rec_id, grp in df.groupby("midas_record_id", sort=False):
+                    base = grp.iloc[0]
+                    lid = str(rec_id).strip()
+                    derm_path: Optional[Path] = None
+                    clin_path: Optional[Path] = None
+                    for _, r in grp.iterrows():
+                        f_path = _resolve_image_path(midas_dir, r.get("midas_file_name"), lookup)
+                        if f_path is None:
+                            continue
+                        dist = str(r.get("midas_distance") or "").strip().lower()
+                        if "dscope" in dist or "derm" in dist:
+                            derm_path = derm_path or f_path
+                        else:
+                            clin_path = clin_path or f_path
+                    if derm_path is not None and clin_path is not None:
+                        modality = Modality.PAIRED
+                    elif derm_path is not None:
+                        modality = Modality.DERMOSCOPIC
+                    elif clin_path is not None:
+                        modality = Modality.CLINICAL
+                    else:
+                        continue
+                    site = _normalize_site(
+                        base.get("midas_location") or base.get("anatomical_site") or base.get("site")
+                    )
+                    is_ctrl = _parse_bool(base.get("midas_iscontrol"), default=False)
+                    dx_raw = base.get("midas_path") or base.get("midas_melanoma") or base.get("diagnosis")
+                    dx11 = _map_dx_to_11class(dx_raw)
+                    if pd.notna(base.get("malignancy_binary")):
+                        mal = int(float(base.get("malignancy_binary", 0)))
+                    elif pd.notna(base.get("midas_melanoma")) and str(base.get("midas_melanoma")).strip().lower() in {"yes", "true", "1"}:
+                        mal = 1
+                    elif dx11 is not None:
+                        mal = 1 if dx11 in MALIGNANT_11_CLASSES else 0
+                    else:
+                        mal = 0
+                    records.append(
+                        _RawLesionRecord(
+                            lesion_uid=f"mra_midas::{lid}",
+                            raw_patient_id=lid,
+                            has_explicit_patient_id=True,
+                            source_dataset="mra_midas",
+                            modality=modality,
+                            derm_image_path=derm_path,
+                            clin_image_path=clin_path,
+                            age=_normalize_age(base.get("midas_age") or base.get("age")),
+                            sex=_normalize_sex(base.get("midas_gender") or base.get("sex")),
+                            anatomical_site=site,
+                            anatomical_domain=derive_anatomical_domain(site),
+                            fst_clinician=_parse_ddi_fst(
+                                base.get("midas_fitzpatrick") or base.get("fst_clinician") or base.get("fst")
+                            ),
+                            milk_tone_inverted=None,
+                            biopsy_proven=(not is_ctrl),
+                            malignancy_binary=mal,
+                            dx_11class=dx11,
+                            monet_json=None,
+                            derm7pt_json=None,
+                            braaff_json=None,
+                            has_ruler_label=False,
+                        )
+                    )
+                continue
+
             for idx, row in df.iterrows():
                 lid = str(row.get("lesion_id") or f"row_{idx}").strip()
                 pid = str(row.get("patient_id") or lid).strip()
@@ -727,16 +804,25 @@ def _parse_tier_b(raw_dir: Path) -> list[_RawLesionRecord]:
         lookup = _build_image_lookup(ddi2_dir)
         for csv_path in sorted(ddi2_dir.rglob("*.csv")):
             df = pd.read_csv(csv_path)
+            has_ruler_col = any(
+                "ruler" in str(c).lower() or "marker" in str(c).lower() for c in df.columns
+            )
             for idx, row in df.iterrows():
-                lid = str(row.get("lesion_id") or f"row_{idx}").strip()
+                lid = str(row.get("lesion_id") or row.get("DDI_ID") or f"row_{idx}").strip()
                 pid = str(row.get("patient_id") or lid).strip()
                 has_pid = pd.notna(row.get("patient_id"))
-                clin_path = _resolve_image_path(ddi2_dir, row.get("image_path") or row.get("filename"), lookup)
+                clin_path = _resolve_image_path(
+                    ddi2_dir,
+                    row.get("image_path") or row.get("DDI_file") or row.get("filename"),
+                    lookup,
+                )
                 if clin_path is None:
                     continue
                 site = _normalize_site(row.get("site") or row.get("anatomical_site"))
-                mal = int(float(row.get("malignancy", row.get("malignancy_binary", 0))))
-                has_ruler = "has_ruler" in row or "ruler" in row
+                if pd.notna(row.get("malignancy")) or pd.notna(row.get("malignancy_binary")):
+                    mal = int(float(row.get("malignancy", row.get("malignancy_binary", 0))))
+                else:
+                    mal = 1 if _parse_bool(row.get("malignant"), default=False) else 0
                 records.append(
                     _RawLesionRecord(
                         lesion_uid=f"ddi2::{lid}",
@@ -750,15 +836,17 @@ def _parse_tier_b(raw_dir: Path) -> list[_RawLesionRecord]:
                         sex=_normalize_sex(row.get("sex")),
                         anatomical_site=site,
                         anatomical_domain=derive_anatomical_domain(site),
-                        fst_clinician=_parse_int_in_range(row.get("fst") or row.get("fst_clinician"), 1, 6),
+                        fst_clinician=_parse_ddi_fst(
+                            row.get("fst") or row.get("fst_clinician") or row.get("skin_tone")
+                        ),
                         milk_tone_inverted=None,
                         biopsy_proven=_parse_bool(row.get("biopsy_proven"), default=True),
                         malignancy_binary=mal,
-                        dx_11class=_map_dx_to_11class(row.get("diagnosis")),
+                        dx_11class=_map_dx_to_11class(row.get("diagnosis") or row.get("disease")),
                         monet_json=None,
                         derm7pt_json=None,
                         braaff_json=None,
-                        has_ruler_label=has_ruler,
+                        has_ruler_label=has_ruler_col,
                     )
                 )
     return records

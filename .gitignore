@@ -34,6 +34,7 @@ data/study_cache/
 data/study.db*
 data/chroma_db/
 data/reference_docs/
+Stuff/
 
 # OS
 .DS_Store
@@ -53,3 +54,5 @@ frontend/dist/
 # Misc
 *.log
 .env
+
+Stuff/

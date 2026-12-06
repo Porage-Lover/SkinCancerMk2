@@ -9,6 +9,8 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
+from PIL import Image
+
 from backend.core.schemas import (
     AnatomicalDomain,
     AnatomicalSite,
@@ -35,6 +37,8 @@ from backend.services.study_store import (
     StudyStore,
     partition_into_balanced_blocks,
 )
+from scripts.build_evidence_bank import build_evidence_bank_from_parquet
+from scripts.export_predictions import export_predictions
 from scripts.precompute_study_cache import precompute_study_cache
 from scripts.run_paper_benchmarks import compute_tripod_metrics
 
@@ -356,3 +360,68 @@ def test_precompute_study_cache_mock_vlm_and_paper_benchmarks(tmp_path: Path):
     assert 0.0 <= metrics["brier"] <= 0.25
     assert 0.0 <= metrics["ece"] <= 0.30
     assert isinstance(metrics["dca_net_benefit_at_10pct"], float)
+
+
+def test_export_predictions_pipeline_glue(tmp_path: Path):
+    img_dir = tmp_path / "imgs"
+    img_dir.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for i in range(6):
+        img_path = img_dir / f"img_{i}.png"
+        arr = np.random.default_rng(i + 10).integers(20, 235, size=(64, 64, 3), dtype=np.uint8)
+        Image.fromarray(arr, mode="RGB").save(img_path)
+        sp = "train" if i < 4 else "test"
+        rows.append(
+            {
+                "lesion_uid": f"milk10k::L_{i}",
+                "patient_uid": f"PAT_{i}",
+                "has_explicit_patient_id": True,
+                "source_dataset": "milk10k",
+                "modality": Modality.DERMOSCOPIC.value,
+                "derm_image_path": str(img_path),
+                "clin_image_path": None,
+                "age": 50.0 + i,
+                "sex": "female" if i % 2 == 0 else "male",
+                "anatomical_site": AnatomicalSite.TORSO.value,
+                "anatomical_domain": AnatomicalDomain.NON_ACRAL_CUTANEOUS.value,
+                "fst_clinician": None,
+                "milk_tone_inverted": i % 6,
+                "biopsy_proven": True,
+                "malignancy_binary": int(i % 2 == 0),
+                "dx_11class": "mel" if i % 2 == 0 else "nv",
+                "monet_json": None,
+                "derm7pt_json": None,
+                "braaff_json": None,
+                "has_ruler_label": False,
+                "split": sp,
+            }
+        )
+
+    master_pq = tmp_path / "master_index.parquet"
+    pd.DataFrame(rows).to_parquet(master_pq, index=False)
+
+    pred_pq = tmp_path / "predictions_dinov2.parquet"
+    export_predictions(
+        master_parquet=master_pq,
+        checkpoint_path=None,
+        backbone_id=BackboneId.DINOV2_VITB14,
+        output_parquet=pred_pq,
+        batch_size=3,
+        pretrained_backbone=False,
+    )
+    assert pred_pq.exists()
+    pred_df = pd.read_parquet(pred_pq)
+    assert "p_mal" in pred_df.columns and "z_joint" in pred_df.columns
+    assert len(pred_df["z_joint"].iloc[0]) == 512
+
+    cutoff = build_evidence_bank_from_parquet(
+        embeddings_parquet=pred_pq,
+        backbone_id=BackboneId.DINOV2_VITB14,
+        bank_dir=tmp_path / "evidence_bank",
+        cutoffs_path=tmp_path / "retrieval_cutoffs.json",
+    )
+    assert isinstance(cutoff, float)
+
+    metrics = compute_tripod_metrics(pred_df, backbone_id=BackboneId.DINOV2_VITB14, n_bootstrap=10)
+    assert metrics["n_eval"] == 2
+

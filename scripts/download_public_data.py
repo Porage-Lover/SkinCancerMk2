@@ -13,9 +13,13 @@ from pathlib import Path
 from typing import Any, Optional
 
 import requests
+from dotenv import load_dotenv
 from requests.auth import HTTPBasicAuth
 
+load_dotenv()
 logger = logging.getLogger(__name__)
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 ISIC_COLLECTIONS_URL = "https://api.isic-archive.com/api/v2/collections/?limit=200"
 MILK10K_TRAIN_DOI = "10.34970/648456"
@@ -44,6 +48,27 @@ TIER_B_INSTRUCTIONS: dict[str, dict[str, str]] = {
         "doi": "10.57761/pgwn-6b62",
         "source": "Stanford AIMI / Redivis (DDI-2)",
         "instructions": "Download approved DDI-2 archive into data/raw/ddi2/ (metadata CSV + images/).",
+    },
+}
+
+REDIVIS_DATASETS: dict[str, dict[str, Any]] = {
+    "mra_midas": {
+        "env_var": "REDIVIS_MRA_MIDAS_REF",
+        "doi": "10.71718/15nz-jv40",
+        "candidate_refs": ["stanfordaimi.mra_midas", "stanford.mra_midas", "stanford.mra-midas"],
+        "archive_tokens": ("mra_midas", "mra-midas", "midas"),
+    },
+    "ddi": {
+        "env_var": "REDIVIS_DDI_REF",
+        "doi": "10.71718/kqee-3z39",
+        "candidate_refs": ["stanfordaimi.ddi", "stanford.ddi", "stanford.3r16-5mby7gfer"],
+        "archive_tokens": ("ddi_", "ddi-", "ddi.zip", "ddi_dataset"),
+    },
+    "ddi2": {
+        "env_var": "REDIVIS_DDI2_REF",
+        "doi": "10.57761/pgwn-6b62",
+        "candidate_refs": ["stanfordaimi.ddi2", "stanford.ddi2", "stanford.ddi_2"],
+        "archive_tokens": ("ddi2", "ddi-2", "ddi_2"),
     },
 }
 
@@ -319,6 +344,106 @@ def verify_tier_b_plugin(raw_dir: Path, dataset_name: str) -> dict[str, Any]:
     }
 
 
+def _extract_local_tier_b_archives(raw_dir: Path, dataset_name: str) -> None:
+    target = raw_dir / dataset_name
+    spec = REDIVIS_DATASETS[dataset_name]
+    tokens = spec["archive_tokens"]
+
+    candidate_zips: list[Path] = []
+    if target.exists():
+        candidate_zips.extend(sorted(target.glob("*.zip")))
+    stuff_dir = PROJECT_ROOT / "Stuff"
+    if stuff_dir.exists():
+        for zp in sorted(stuff_dir.glob("*.zip")):
+            lname = zp.name.lower()
+            if dataset_name == "ddi" and any(t in lname for t in ("ddi2", "ddi-2", "ddi_2")):
+                continue
+            if any(tok in lname for tok in tokens):
+                candidate_zips.append(zp)
+
+    for zp in candidate_zips:
+        _safe_extract_zip(zp, target)
+    if target.exists():
+        extract_nested_zips(target)
+
+
+def _resolve_redivis_dataset(dataset_name: str):
+    import redivis
+
+    spec = REDIVIS_DATASETS[dataset_name]
+    override = os.environ.get(spec["env_var"])
+    candidates = ([override] if override else []) + list(spec["candidate_refs"])
+
+    # Also attempt DOI redirect discovery -> Redivis URL slug
+    try:
+        resp = requests.head(f"https://doi.org/{spec['doi']}", allow_redirects=True, timeout=15)
+        final_url = resp.url or ""
+        if "redivis.com" in final_url and "/datasets/" in final_url:
+            parts = [p for p in final_url.split("/") if p]
+            if "datasets" in parts:
+                ds_slug = parts[parts.index("datasets") + 1]
+                candidates.insert(0, f"stanfordaimi.{ds_slug}")
+                candidates.insert(1, f"stanford.{ds_slug}")
+    except Exception:
+        pass
+
+    for ref in candidates:
+        try:
+            owner, ds_name = ref.split(".", 1)
+            ds = redivis.organization(owner).dataset(ds_name)
+            if ds.exists():
+                return ds
+        except Exception:
+            continue
+    raise LookupError(
+        f"Could not locate Redivis dataset for {dataset_name}. Set {spec['env_var']}=owner.dataset_slug."
+    )
+
+
+def fetch_or_verify_tier_b(
+    raw_dir: Path,
+    dataset_name: str,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Check local archives / Stuff/ drops, or fetch via REDIVIS_API_TOKEN when configured."""
+    key = dataset_name.lower()
+    if key not in TIER_B_INSTRUCTIONS:
+        raise ValueError(f"Unknown Tier B dataset: {dataset_name}")
+
+    status = verify_tier_b_plugin(raw_dir, key)
+    if status["status"] == "READY":
+        return status
+    if dry_run:
+        return status
+
+    _extract_local_tier_b_archives(raw_dir, key)
+    status = verify_tier_b_plugin(raw_dir, key)
+    if status["status"] == "READY":
+        return status
+
+    if os.environ.get("REDIVIS_API_TOKEN"):
+        target = raw_dir / key
+        target.mkdir(parents=True, exist_ok=True)
+        images_dir = target / "images"
+        images_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            ds = _resolve_redivis_dataset(key)
+            for table in ds.list_tables():
+                safe_name = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in table.name)
+                try:
+                    files = list(table.list_files(max_results=5))
+                except Exception:
+                    files = []
+                if files:
+                    table.download_files(path=str(images_dir), overwrite=True)
+                else:
+                    table.download(path=str(target / f"{safe_name}.csv"), format="csv", overwrite=True)
+        except Exception as exc:
+            logger.warning("Redivis API download for %s did not complete: %s", key, exc)
+
+    return verify_tier_b_plugin(raw_dir, key)
+
+
 def run_downloads(
     raw_dir: Path,
     datasets: list[str],
@@ -339,7 +464,7 @@ def run_downloads(
         elif name == "pad_ufes_20":
             results.append(fetch_pad_ufes_20(raw_dir, dry_run=dry_run))
         elif name in TIER_B_INSTRUCTIONS:
-            results.append(verify_tier_b_plugin(raw_dir, name))
+            results.append(fetch_or_verify_tier_b(raw_dir, name, dry_run=dry_run))
         else:
             raise ValueError(f"Unsupported dataset: {ds}")
     return results
