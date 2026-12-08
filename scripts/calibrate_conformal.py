@@ -122,19 +122,20 @@ def main(argv: Optional[list[str]] = None) -> int:
         ],
     )
 
-    # Apply 5-fold CV+ on rare Tier B LODO cohorts where 50% split still leaves n_mal < 19
-    tier_b_df = df[df["source_dataset"].str.lower().isin(TIER_B_LODO_DATASETS)].copy()
-    if not tier_b_df.empty:
+    # Apply 5-fold CV+ strictly on Tier B LODO cal cohorts where split yields n_cal_malignant < 19
+    tier_b_cal_df = cal_df[cal_df["source_dataset"].str.lower().isin(TIER_B_LODO_DATASETS)].copy()
+    if not tier_b_cal_df.empty:
         cal.fit_cross_conformal_cv_plus(
-            p_mal=tier_b_df["p_mal"].to_numpy(),
-            y_mal=tier_b_df["malignancy_binary"].to_numpy(),
-            patient_uids=tier_b_df["patient_uid"].astype(str).tolist(),
-            modalities=[Modality(str(m)) for m in tier_b_df["modality"]],
-            anatomical_domains=[AnatomicalDomain(str(d)) for d in tier_b_df["anatomical_domain"]],
+            p_mal=tier_b_cal_df["p_mal"].to_numpy(),
+            y_mal=tier_b_cal_df["malignancy_binary"].to_numpy(),
+            patient_uids=tier_b_cal_df["patient_uid"].astype(str).tolist(),
+            modalities=[Modality(str(m)) for m in tier_b_cal_df["modality"]],
+            anatomical_domains=[AnatomicalDomain(str(d)) for d in tier_b_cal_df["anatomical_domain"]],
             fst_strata=[
                 derive_fst_stratum(int(v) if pd.notna(v) else None)
-                for v in tier_b_df["fst_clinician"]
+                for v in tier_b_cal_df["fst_clinician"]
             ],
+            only_underpowered_below=19,
         )
 
     cal.save_json(args.output_quantiles)

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import csv
 import json
 import logging
 import os
@@ -8,6 +10,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
+from urllib.parse import urlparse
 import zipfile
 from pathlib import Path
 from typing import Any, Optional
@@ -24,14 +28,17 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ISIC_COLLECTIONS_URL = "https://api.isic-archive.com/api/v2/collections/?limit=200"
 MILK10K_TRAIN_DOI = "10.34970/648456"
 MILK10K_BENCHMARK_DOI = "10.34970/262082"
+MILK10K_S3_BASE = "https://isic-archive.s3.amazonaws.com/challenges/milk10k"
+MILK10K_TRAIN_ZIP_URL = f"{MILK10K_S3_BASE}/MILK10k_Training_Input.zip"
+MILK10K_TRAIN_META_URL = f"{MILK10K_S3_BASE}/MILK10k_Training_Metadata.csv"
+MILK10K_TRAIN_GT_URL = f"{MILK10K_S3_BASE}/MILK10k_Training_GroundTruth.csv"
+MILK10K_TRAIN_SUPP_URL = f"{MILK10K_S3_BASE}/MILK10k_Training_Supplement.csv"
 BALD_ISIC_DOI = "10.34970/669187"
 BALD_GITHUB_RAW_URL = (
     "https://raw.githubusercontent.com/kittler/BALD/main/BALD_metadata_with_annotations_isic.csv"
 )
 DERM7PT_RELEASE_URL = "https://derm.cs.sfu.ca/files/release_v0.zip"
-PAD_UFES_20_ZIP_URL = (
-    "https://prod-dcd-datasets-cache-zipfiles.s3.eu-west-1.amazonaws.com/zr7vgbcyr2-1.zip"
-)
+PAD_UFES_20_HF_BASE = "https://huggingface.co/datasets/shanewei/pad-ufes-20-official-zips/resolve/main"
 
 TIER_B_INSTRUCTIONS: dict[str, dict[str, str]] = {
     "mra_midas": {
@@ -127,12 +134,58 @@ def _isic_env(raw_dir: Path) -> dict[str, str]:
 
 def _run_isic_download(collection_id: int, out_dir: Path, raw_dir: Path, limit: int = 0) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
-    isic_bin = Path(sys.executable).with_name("isic")
-    cmd = [str(isic_bin), "image", "download", "-c", str(collection_id)]
-    if limit > 0:
-        cmd.extend(["-l", str(limit)])
-    cmd.append(str(out_dir))
-    subprocess.run(cmd, env=_isic_env(raw_dir), check=True)
+    session = requests.Session()
+    next_url: Optional[str] = (
+        f"https://api.isic-archive.com/api/v2/images/search/?collections={collection_id}&limit=100"
+    )
+    images: list[dict[str, Any]] = []
+    while next_url:
+        resp = session.get(next_url, timeout=60)
+        resp.raise_for_status()
+        payload = resp.json()
+        results = payload.get("results", [])
+        images.extend(results)
+        if limit > 0 and len(images) >= limit:
+            images = images[:limit]
+            break
+        next_url = payload.get("next")
+
+    def _dl_one(img: dict[str, Any]) -> dict[str, Any]:
+        meta = img.get("metadata") or {}
+        acq = meta.get("acquisition") or {}
+        clin = meta.get("clinical") or {}
+        full_info = (img.get("files") or {}).get("full") or {}
+        url = full_info.get("url")
+        expected_size = full_info.get("size")
+        if url:
+            ext = Path(urlparse(url).path).suffix.lstrip(".") or "jpg"
+            dest = out_dir / f"{img['isic_id']}.{ext}"
+            if not (dest.exists() and expected_size and dest.stat().st_size == int(expected_size)):
+                _stream_download(url, dest)
+        return {
+            "isic_id": img.get("isic_id"),
+            "attribution": img.get("attribution"),
+            "copyright_license": img.get("copyright_license"),
+            **acq,
+            **clin,
+        }
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        records = list(pool.map(_dl_one, images))
+
+    extra_fields = sorted(
+        {
+            k
+            for rec in records
+            for k in rec.keys()
+            if k not in {"isic_id", "attribution", "copyright_license"}
+        }
+    )
+    headers = ["isic_id", "attribution", "copyright_license", *extra_fields]
+    with (out_dir / "metadata.csv").open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=headers)
+        writer.writeheader()
+        writer.writerows(records)
 
 
 def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
@@ -177,16 +230,30 @@ def _stream_download(
     dest_path: Path,
     auth: Optional[HTTPBasicAuth] = None,
     session: Optional[requests.Session] = None,
+    headers: Optional[dict[str, str]] = None,
+    retries: int = 3,
 ) -> Path:
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     http = session or requests.Session()
-    with http.get(url, auth=auth, stream=True, timeout=120) as resp:
-        resp.raise_for_status()
-        with dest_path.open("wb") as handle:
-            for chunk in resp.iter_content(chunk_size=1024 * 1024):
-                if chunk:
-                    handle.write(chunk)
-    return dest_path
+    part_path = dest_path.with_suffix(dest_path.suffix + ".part")
+    last_exc: Optional[Exception] = None
+    for attempt in range(max(1, retries)):
+        try:
+            with http.get(url, auth=auth, headers=headers, stream=True, timeout=180) as resp:
+                resp.raise_for_status()
+                with part_path.open("wb") as handle:
+                    for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                        if chunk:
+                            handle.write(chunk)
+            part_path.replace(dest_path)
+            return dest_path
+        except Exception as exc:
+            last_exc = exc
+            part_path.unlink(missing_ok=True)
+            if attempt + 1 < retries:
+                time.sleep(2**attempt)
+    assert last_exc is not None
+    raise last_exc
 
 
 def extract_nested_zips(target_dir: Path) -> list[Path]:
@@ -204,26 +271,56 @@ def extract_nested_zips(target_dir: Path) -> list[Path]:
 
 def fetch_milk10k(raw_dir: Path, limit: int = 0, dry_run: bool = False) -> dict[str, Any]:
     target = raw_dir / "milk10k"
+    s3_ready = (
+        (target / "MILK10k_Training_Metadata.csv").exists()
+        and (target / "MILK10k_Training_GroundTruth.csv").exists()
+        and any(target.rglob("*.jpg"))
+    )
     train_dir = target / "train_isic"
     bench_dir = target / "benchmark_isic"
-    if (train_dir / "metadata.csv").exists() and (bench_dir / "metadata.csv").exists():
+    legacy_ready = (train_dir / "metadata.csv").exists() and (bench_dir / "metadata.csv").exists()
+    if s3_ready or legacy_ready:
         return {"dataset": "milk10k", "status": "READY", "path": str(target)}
     if dry_run:
         return {
             "dataset": "milk10k",
             "status": "DRY_RUN_PLANNED",
-            "dois": [MILK10K_TRAIN_DOI, MILK10K_BENCHMARK_DOI],
+            "dois": [MILK10K_TRAIN_DOI],
+            "s3_base": MILK10K_S3_BASE,
             "path": str(target),
         }
 
-    train_id = resolve_isic_collection_id(MILK10K_TRAIN_DOI)
-    bench_id = resolve_isic_collection_id(MILK10K_BENCHMARK_DOI)
-    _run_isic_download(train_id, train_dir, raw_dir, limit=limit)
-    _run_isic_download(bench_id, bench_dir, raw_dir, limit=limit)
+    if limit > 0:
+        train_id = resolve_isic_collection_id(MILK10K_TRAIN_DOI)
+        _run_isic_download(train_id, train_dir, raw_dir, limit=limit)
+        return {
+            "dataset": "milk10k",
+            "status": "DOWNLOADED",
+            "collection_ids": [train_id],
+            "path": str(target),
+        }
+
+    target.mkdir(parents=True, exist_ok=True)
+    for fname, url in (
+        ("MILK10k_Training_Metadata.csv", MILK10K_TRAIN_META_URL),
+        ("MILK10k_Training_GroundTruth.csv", MILK10K_TRAIN_GT_URL),
+        ("MILK10k_Training_Supplement.csv", MILK10K_TRAIN_SUPP_URL),
+    ):
+        dest = target / fname
+        if not dest.exists():
+            _stream_download(url, dest)
+
+    train_images_dir = target / "train_images"
+    if not (train_images_dir.exists() and any(train_images_dir.rglob("*.jpg"))):
+        zip_path = target / "MILK10k_Training_Input.zip"
+        _stream_download(MILK10K_TRAIN_ZIP_URL, zip_path)
+        _safe_extract_zip(zip_path, train_images_dir)
+        zip_path.unlink(missing_ok=True)
+
     return {
         "dataset": "milk10k",
         "status": "DOWNLOADED",
-        "collection_ids": [train_id, bench_id],
+        "source": "isic_s3_challenge",
         "path": str(target),
     }
 
@@ -311,14 +408,25 @@ def fetch_pad_ufes_20(raw_dir: Path, dry_run: bool = False) -> dict[str, Any]:
         return {
             "dataset": "pad_ufes_20",
             "status": "DRY_RUN_PLANNED",
-            "url": PAD_UFES_20_ZIP_URL,
+            "url": PAD_UFES_20_HF_BASE,
             "path": str(target),
         }
 
-    outer_zip = _stream_download(PAD_UFES_20_ZIP_URL, target / "zr7vgbcyr2-1.zip")
-    _safe_extract_zip(outer_zip, target)
-    _flatten_single_wrapper_dir(target, "metadata.csv")
-    extract_nested_zips(target)
+    target.mkdir(parents=True, exist_ok=True)
+    hf_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    headers = {"Authorization": f"Bearer {hf_token}"} if hf_token else None
+
+    meta_path = target / "metadata.csv"
+    if not meta_path.exists():
+        _stream_download(f"{PAD_UFES_20_HF_BASE}/metadata.csv", meta_path, headers=headers)
+
+    images_dir = target / "images"
+    for part_name in ("imgs_part_1.zip", "imgs_part_2.zip", "imgs_part_3.zip"):
+        zp = target / part_name
+        _stream_download(f"{PAD_UFES_20_HF_BASE}/{part_name}", zp, headers=headers)
+        _safe_extract_zip(zp, images_dir)
+        zp.unlink(missing_ok=True)
+
     return {"dataset": "pad_ufes_20", "status": "DOWNLOADED", "path": str(target)}
 
 

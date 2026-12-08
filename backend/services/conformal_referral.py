@@ -99,6 +99,7 @@ class MondrianConformalCalibrator:
         fst_strata: Sequence[FSTStratum],
         n_splits: int = 5,
         seed: int = 42,
+        only_underpowered_below: Optional[int] = None,
     ) -> dict[str, dict[str, Any]]:
         """5-fold patient-grouped Cross-Conformal (CV+) quantile aggregation for rare strata."""
         p_arr = np.asarray(p_mal, dtype=np.float64)
@@ -125,7 +126,7 @@ class MondrianConformalCalibrator:
             n_groups = len(set(groups_g))
             k = min(n_splits, n_groups)
             _, y_cnt = np.unique(y_g, return_counts=True)
-            if k < 2 or int(y_cnt.min()) < k:
+            if len(y_cnt) < 2 or k < 2 or int(y_cnt.min()) < k:
                 q_mal, clamped_mal = _finite_sample_quantile(1.0 - p_g[y_g == 1], self.alpha_fn)
                 q_ben, clamped_ben = _finite_sample_quantile(p_g[y_g == 0], self.alpha_fp)
             else:
@@ -146,7 +147,7 @@ class MondrianConformalCalibrator:
                 clamped_mal = all(clamped_flags)
                 clamped_ben = False
 
-            quantiles[key] = {
+            entry = {
                 "q_hat_malignant": q_mal,
                 "q_hat_benign": q_ben,
                 "n_cal_malignant": int((y_g == 1).sum()),
@@ -154,6 +155,12 @@ class MondrianConformalCalibrator:
                 "small_sample_clamped": bool(clamped_mal or clamped_ben),
                 "mode": f"cv_plus_{k}fold",
             }
+            if (
+                only_underpowered_below is None
+                or key not in self.quantiles
+                or int(self.quantiles[key].get("n_cal_malignant", 0)) < only_underpowered_below
+            ):
+                quantiles[key] = entry
         self.quantiles.update(quantiles)
         return quantiles
 

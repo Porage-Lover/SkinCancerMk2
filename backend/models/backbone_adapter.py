@@ -25,6 +25,8 @@ DERMFM_ZERO_SRC = PROJECT_ROOT / "third_party" / "DermFM-Zero" / "src"
 
 CLIP_MEAN = (0.48145466, 0.4578275, 0.40821073)
 CLIP_STD = (0.26862954, 0.26130258, 0.27577711)
+PANDERM_MEAN = (0.5, 0.5, 0.5)
+PANDERM_STD = (0.5, 0.5, 0.5)
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 
@@ -102,10 +104,16 @@ class BackboneAdapter(nn.Module):
 
         if self.backbone_id == BackboneId.DERMFM_ZERO:
             self._init_dermfm_zero(pretrained=pretrained)
-            mean, std = CLIP_MEAN, CLIP_STD
+            preprocess_cfg = getattr(self.vision_model, "preprocess_cfg", None) or {}
+            default_mean = PANDERM_MEAN if pretrained else CLIP_MEAN
+            default_std = PANDERM_STD if pretrained else CLIP_STD
+            mean = tuple(float(v) for v in preprocess_cfg.get("mean", default_mean))
+            std = tuple(float(v) for v in preprocess_cfg.get("std", default_std))
         elif self.backbone_id == BackboneId.DERMLIP_PANDERM:
             self._init_dermlip_panderm(pretrained=pretrained)
-            mean, std = CLIP_MEAN, CLIP_STD
+            preprocess_cfg = getattr(self.vision_model, "preprocess_cfg", None) or {}
+            mean = tuple(float(v) for v in preprocess_cfg.get("mean", CLIP_MEAN))
+            std = tuple(float(v) for v in preprocess_cfg.get("std", CLIP_STD))
         elif self.backbone_id == BackboneId.DINOV2_VITB14:
             self._init_dinov2(pretrained=pretrained)
             mean, std = IMAGENET_MEAN, IMAGENET_STD
@@ -138,21 +146,38 @@ class BackboneAdapter(nn.Module):
                 )
         self.vision_model = clip_model.visual
         self._backend_kind = "open_clip"
-        self.embed_dim = int(getattr(self.vision_model, "output_dim", 768))
+        self.embed_dim = int(
+            getattr(self.vision_model, "output_dim", None)
+            or getattr(getattr(self.vision_model, "trunk", None), "num_classes", None)
+            or 768
+        )
 
     def _init_dermlip_panderm(self, pretrained: bool) -> None:
         import open_clip
 
         if pretrained:
             _ensure_hf_token()
-            clip_model, _, _ = open_clip.create_model_and_transforms(
-                "hf-hub:redlessone/DermLIP_PanDerm-base-w-PubMed-256"
-            )
+            try:
+                clip_model, _, _ = open_clip.create_model_and_transforms(
+                    "hf-hub:redlessone/DermLIP_PanDerm-base-w-PubMed-256"
+                )
+            except Exception as exc:
+                msg = str(exc).lower()
+                if "403" in msg or "gated" in msg or "authorized" in msg or "forbidden" in msg:
+                    raise
+                with _isolated_dermfm_open_clip() as fork_clip:
+                    clip_model, _, _ = fork_clip.create_model_and_transforms(  # type: ignore[attr-defined]
+                        "hf-hub:redlessone/DermLIP_PanDerm-base-w-PubMed-256"
+                    )
         else:
             clip_model, _, _ = open_clip.create_model_and_transforms("ViT-B-16", pretrained=None)
         self.vision_model = clip_model.visual
         self._backend_kind = "open_clip"
-        self.embed_dim = int(getattr(self.vision_model, "output_dim", 512))
+        self.embed_dim = int(
+            getattr(self.vision_model, "output_dim", None)
+            or getattr(getattr(self.vision_model, "trunk", None), "num_classes", None)
+            or 512
+        )
 
     def _init_dinov2(self, pretrained: bool) -> None:
         self.vision_model = timm.create_model(
@@ -181,12 +206,11 @@ class BackboneAdapter(nn.Module):
             return cls_feat, patch_tokens
 
         visual = self.vision_model
-        if hasattr(visual, "trunk") and hasattr(visual.trunk, "forward_features"):
-            feats = visual.trunk.forward_features(tensor)  # type: ignore[operator]
-            prefix = int(getattr(visual.trunk, "num_prefix_tokens", 1))
-            pooled = visual.head(feats) if hasattr(visual, "head") else feats[:, 0, :]  # type: ignore[operator]
-            tokens = feats[:, prefix:, :]
-            return pooled, tokens
+        if type(visual).__name__ == "PanDermVisualWrapper":
+            out = visual(tensor)
+            if isinstance(out, tuple) and len(out) == 2:
+                return out
+            return out, out.unsqueeze(1)
 
         if hasattr(visual, "output_tokens"):
             prev_flag = bool(visual.output_tokens)
@@ -202,7 +226,17 @@ class BackboneAdapter(nn.Module):
                     tokens = tokens @ proj
                 return pooled, tokens
 
+        if hasattr(visual, "trunk") and hasattr(visual.trunk, "forward_features"):
+            feats = visual.trunk.forward_features(tensor)  # type: ignore[operator]
+            if feats.ndim == 3:
+                prefix = int(getattr(visual.trunk, "num_prefix_tokens", 1))
+                pooled = visual.head(feats) if hasattr(visual, "head") else feats[:, 0, :]  # type: ignore[operator]
+                tokens = feats[:, prefix:, :]
+                return pooled, tokens
+
         pooled = visual(tensor)
+        if isinstance(pooled, tuple) and len(pooled) == 2:
+            return pooled
         return pooled, pooled.unsqueeze(1)
 
     def forward(self, tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

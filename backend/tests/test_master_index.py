@@ -743,3 +743,163 @@ def test_real_redivis_tier_b_schemas_multi_lesion_and_cropped_lookup(tmp_path: P
     assert r_nail["anatomical_domain"] == "OUT_OF_SCOPE_NAIL_MUCOSAL"
     assert r_nail["malignancy_binary"] == 0
     assert json.loads(r_nail["monet_json"])["ruler"] == 0.0
+
+
+def test_milk10k_s3_three_csv_and_bald_semicolon_rater_counts_and_forearm_site(tmp_path: Path):
+    raw_dir = tmp_path / "raw"
+
+    # 1. MILK10k official 3-CSV challenge bundle layout
+    milk_dir = raw_dir / "milk10k"
+    _write_rgb(milk_dir / "train_images" / "ISIC_8149219.jpg", _make_distinct_pattern(11))
+    _write_rgb(milk_dir / "train_images" / "ISIC_4671410.jpg", _make_distinct_pattern(12, vignette=True))
+    pd.DataFrame(
+        [
+            {
+                "lesion_id": "IL_0000652",
+                "image_type": "clinical: close-up",
+                "isic_id": "ISIC_8149219",
+                "age_approx": 70,
+                "sex": "male",
+                "skin_tone_class": 1,
+                "site": "head_neck_face",
+                "MONET_ulceration_crust": 0.16,
+                "MONET_hair": 0.16,
+                "MONET_vasculature_vessels": 0.01,
+                "MONET_erythema": 0.12,
+                "MONET_pigmented": 0.71,
+                "MONET_gel_water_drop_fluid_dermoscopy_liquid": 0.22,
+                "MONET_skin_markings_pen_ink_purple_pen": 0.23,
+            },
+            {
+                "lesion_id": "IL_0000652",
+                "image_type": "dermoscopic",
+                "isic_id": "ISIC_4671410",
+                "age_approx": 70,
+                "sex": "male",
+                "skin_tone_class": 1,
+                "site": "head_neck_face",
+                "MONET_ulceration_crust": 0.65,
+                "MONET_hair": 0.15,
+                "MONET_vasculature_vessels": 0.02,
+                "MONET_erythema": 0.03,
+                "MONET_pigmented": 0.85,
+                "MONET_gel_water_drop_fluid_dermoscopy_liquid": 0.14,
+                "MONET_skin_markings_pen_ink_purple_pen": 0.15,
+            },
+        ]
+    ).to_csv(milk_dir / "MILK10k_Training_Metadata.csv", index=False)
+    pd.DataFrame(
+        [
+            {
+                "lesion_id": "IL_0000652",
+                "AKIEC": 0.0,
+                "BCC": 1.0,
+                "BEN_OTH": 0.0,
+                "BKL": 0.0,
+                "DF": 0.0,
+                "INF": 0.0,
+                "MAL_OTH": 0.0,
+                "MEL": 0.0,
+                "NV": 0.0,
+                "SCCKA": 0.0,
+                "VASC": 0.0,
+            }
+        ]
+    ).to_csv(milk_dir / "MILK10k_Training_GroundTruth.csv", index=False)
+    pd.DataFrame(
+        [
+            {"isic_id": "ISIC_4671410", "diagnosis_full": "Basal cell carcinoma, Nodular", "diagnosis_confirm_type": "histopathology"},
+        ]
+    ).to_csv(milk_dir / "MILK10k_Training_Supplement.csv", index=False)
+
+    # 2. BALD with semicolon GitHub CSV and rater-count BRAAFF columns + age interval
+    bald_dir = raw_dir / "bald"
+    (bald_dir / "isic").mkdir(parents=True, exist_ok=True)
+    (bald_dir / "github_annotations").mkdir(parents=True, exist_ok=True)
+    _write_rgb(bald_dir / "isic" / "ISIC_9536278.jpg", _make_distinct_pattern(21, vignette=True))
+    pd.DataFrame(
+        [
+            {
+                "isic_id": "ISIC_9536278",
+                "sex": "female",
+                "anatom_site_3": "Sole of foot",
+                "diagnosis_1": "Malignant",
+            }
+        ]
+    ).to_csv(bald_dir / "isic" / "metadata.csv", index=False)
+    pd.DataFrame(
+        [
+            {
+                "isic_id": "ISIC_9536278",
+                "diagnosis": "MEL",
+                "age": "45-49 years",
+                "site": "sole",
+                "num_rated": 20,
+                "asy_struct_count": 10,
+                "asy_color_count": 5,
+                "irregular_blotch_count": 4,
+                "fib_pattern_count": 0,
+                "par_furrows_count": 2,
+                "par_ridge_count": 15,
+            }
+        ]
+    ).to_csv(bald_dir / "github_annotations" / "BALD_metadata_with_annotations_isic.csv", sep=";", index=False)
+
+    # 3. PAD-UFES-20 FOREARM must route to upper_extremity (not head_neck via 'ear')
+    pad_dir = raw_dir / "pad_ufes_20"
+    _write_rgb(pad_dir / "images" / "PAT_1_1.png", _make_distinct_pattern(31))
+    pd.DataFrame(
+        [
+            {
+                "patient_id": "PAT_1",
+                "lesion_id": "LES_1",
+                "age": 55,
+                "gender": "FEMALE",
+                "region": "FOREARM",
+                "fitspatrick": 3,
+                "diagnostic": "NEV",
+                "img_id": "PAT_1_1.png",
+                "biopsed": True,
+            }
+        ]
+    ).to_csv(pad_dir / "metadata.csv", index=False)
+
+    # Overlap directory with summary + deduplicated CSV (must not produce numeric false stems)
+    ov_dir = tmp_path / "ov"
+    ov_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"dataset": ["HAM"], "overlap_rate": ["1.0%"]}).to_csv(ov_dir / "overlap_summary.csv", index=False)
+    pd.DataFrame({"image": ["ISIC_0000001.jpg"], "cosine_similarity": [0.95], "idx": [102]}).to_csv(
+        ov_dir / "overlaps.csv", index=False
+    )
+
+    out_pq = tmp_path / "processed" / "master_index.parquet"
+    df = build_master_index(
+        raw_dir=raw_dir,
+        output_parquet=out_pq,
+        overlap_dir=ov_dir,
+        embedding_fn=_orthogonal_embedder,
+    )
+    assert len(df) == 3
+
+    milk_row = df[df["source_dataset"] == "milk10k"].iloc[0]
+    assert milk_row["modality"] == "paired"
+    assert milk_row["dx_11class"] == "bcc"
+    assert milk_row["malignancy_binary"] == 1
+    assert milk_row["biopsy_proven"] == True  # noqa: E712
+    assert milk_row["anatomical_site"] == "head_neck"
+    assert json.loads(milk_row["monet_json"])["pigmentation"] == pytest.approx(0.85)
+
+    bald_row = df[df["source_dataset"] == "bald"].iloc[0]
+    assert bald_row["malignancy_binary"] == 1
+    assert bald_row["age"] == pytest.approx(47.0)
+    assert bald_row["anatomical_site"] == "sole"
+    assert bald_row["anatomical_domain"] == "ACRAL_GLABROUS"
+    br = json.loads(bald_row["braaff_json"])
+    assert br["parallel_ridge_pattern"] == pytest.approx(0.75)
+    assert br["asymmetry_structures"] == pytest.approx(0.50)
+
+    pad_row = df[df["source_dataset"] == "pad_ufes_20"].iloc[0]
+    assert pad_row["anatomical_site"] == "upper_extremity"
+
+    ov_report = json.loads((out_pq.parent / "dermfm_pretraining_overlaps.json").read_text())
+    assert ov_report["overlap_stems_loaded"] == 1

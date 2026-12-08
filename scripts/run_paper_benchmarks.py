@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import brier_score_loss, roc_auc_score
 
-from backend.core.schemas import BackboneId
+from backend.core.schemas import AnatomicalDomain, BackboneId, derive_fst_stratum
 
 
 def compute_ece(y_true: np.ndarray, y_prob: np.ndarray, n_bins: int = 10) -> float:
@@ -51,6 +51,10 @@ def compute_tripod_metrics(
 ) -> dict[str, object]:
     """Compute TRIPOD+AI diagnostic performance, calibration, and DCA net benefit."""
     eval_df = df[df["split"] == "test"].copy()
+    if "anatomical_domain" in eval_df.columns:
+        eval_df = eval_df[
+            eval_df["anatomical_domain"] != AnatomicalDomain.OUT_OF_SCOPE_NAIL_MUCOSAL.value
+        ].copy()
     if backbone_id == BackboneId.DERMLIP_PANDERM and exclude_ham10000_overlap:
         eval_df = eval_df[~eval_df["source_dataset"].str.lower().isin({"ham10000"})].copy()
 
@@ -92,16 +96,50 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     df = pd.read_parquet(args.predictions_parquet)
+    test_df = df[df["split"] == "test"].copy()
     overall = compute_tripod_metrics(
-        df, backbone_id=args.backbone, exclude_ham10000_overlap=True
+        test_df, backbone_id=args.backbone, exclude_ham10000_overlap=True
     )
     by_dataset = {}
-    for ds_name, sub_df in df[df["split"] == "test"].groupby("source_dataset"):
+    for ds_name, sub_df in test_df.groupby("source_dataset"):
         by_dataset[str(ds_name)] = compute_tripod_metrics(
             sub_df, backbone_id=args.backbone, exclude_ham10000_overlap=False
         )
 
-    report = {"overall": overall, "by_dataset": by_dataset}
+    by_modality = {}
+    if "modality" in test_df.columns:
+        for mod_name, sub_df in test_df.groupby("modality"):
+            by_modality[str(mod_name)] = compute_tripod_metrics(
+                sub_df, backbone_id=args.backbone, exclude_ham10000_overlap=True
+            )
+
+    by_anatomical_domain = {}
+    if "anatomical_domain" in test_df.columns:
+        for dom_name, sub_df in test_df.groupby("anatomical_domain"):
+            if str(dom_name) == AnatomicalDomain.OUT_OF_SCOPE_NAIL_MUCOSAL.value:
+                continue
+            by_anatomical_domain[str(dom_name)] = compute_tripod_metrics(
+                sub_df, backbone_id=args.backbone, exclude_ham10000_overlap=True
+            )
+
+    by_fst_stratum = {}
+    if "fst_clinician" in test_df.columns:
+        test_df["fst_stratum"] = [
+            derive_fst_stratum(int(v) if pd.notna(v) else None).value
+            for v in test_df["fst_clinician"]
+        ]
+        for fst_name, sub_df in test_df.groupby("fst_stratum"):
+            by_fst_stratum[str(fst_name)] = compute_tripod_metrics(
+                sub_df, backbone_id=args.backbone, exclude_ham10000_overlap=True
+            )
+
+    report = {
+        "overall": overall,
+        "by_dataset": by_dataset,
+        "by_modality": by_modality,
+        "by_anatomical_domain": by_anatomical_domain,
+        "by_fst_stratum": by_fst_stratum,
+    }
     args.output_json.parent.mkdir(parents=True, exist_ok=True)
     args.output_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))

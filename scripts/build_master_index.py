@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import logging
@@ -140,7 +141,20 @@ def hamming_distance_64(a: int, b: int) -> int:
     return (a ^ b).bit_count()
 
 
-def default_dinov2_embedder(image_paths: list[Path], batch_size: int = 32) -> np.ndarray:
+def _load_rgb_fast(path: Path, max_side: int = 512) -> np.ndarray:
+    """Fast downsampled RGB loader avoiding full multi-megapixel decode during dedup."""
+    with Image.open(path) as im:
+        try:
+            im.draft("RGB", (max_side, max_side))
+        except Exception:
+            pass
+        rgb = im.convert("RGB")
+        if max(rgb.size) > max_side:
+            rgb = rgb.resize((max_side, max_side), resample=Image.Resampling.BILINEAR)
+        return np.asarray(rgb, dtype=np.uint8)
+
+
+def default_dinov2_embedder(image_paths: list[Path], batch_size: int = 64) -> np.ndarray:
     """Compute L2-normalized frozen DINOv2 ViT-B/14 embeddings over vignette-cropped images."""
     if not image_paths:
         return np.zeros((0, 768), dtype=np.float32)
@@ -156,26 +170,27 @@ def default_dinov2_embedder(image_paths: list[Path], batch_size: int = 32) -> np
     else:
         device = torch.device("cpu")
 
-    model = timm.create_model("vit_base_patch14_dinov2.lvd142m", pretrained=True, num_classes=0)
+    model = timm.create_model("vit_base_patch14_dinov2.lvd142m", pretrained=True, num_classes=0, img_size=224)
     model.to(device).eval()
 
     transform = transforms.Compose(
         [
-            transforms.Resize((518, 518)),
+            transforms.Resize((224, 224)),
             transforms.ToTensor(),
             transforms.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
         ]
     )
 
+    def _prep_one(p: Path) -> torch.Tensor:
+        arr = _load_rgb_fast(p, max_side=512)
+        cropped = crop_vignette_rgb(arr)
+        return transform(Image.fromarray(cropped))
+
     all_vecs: list[np.ndarray] = []
-    with torch.no_grad():
+    with ThreadPoolExecutor(max_workers=8) as pool, torch.no_grad():
         for start in range(0, len(image_paths), batch_size):
             batch_paths = image_paths[start : start + batch_size]
-            tensors = []
-            for p in batch_paths:
-                arr = np.asarray(Image.open(p).convert("RGB"))
-                cropped = crop_vignette_rgb(arr)
-                tensors.append(transform(Image.fromarray(cropped)))
+            tensors = list(pool.map(_prep_one, batch_paths))
             batch_tensor = torch.stack(tensors, dim=0).to(device)
             feats = model(batch_tensor).float()
             feats = torch.nn.functional.normalize(feats, p=2, dim=-1)
@@ -199,12 +214,16 @@ def _normalize_age(raw: object) -> Optional[float]:
     if raw is None or (isinstance(raw, float) and np.isnan(raw)):
         return None
     s = str(raw).strip()
-    if not s or s.lower() in {"nan", "none", "unknown", "na"}:
+    if not s or s.lower() in {"nan", "none", "unknown", "na", "<na>"}:
         return None
     try:
         val = float(s)
         return val if 0.0 <= val <= 120.0 else None
     except ValueError:
+        m = re.search(r"(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)", s)
+        if m:
+            mid = 0.5 * (float(m.group(1)) + float(m.group(2)))
+            return mid if 0.0 <= mid <= 120.0 else None
         return None
 
 
@@ -244,7 +263,12 @@ def _normalize_site(raw: object, default_site: AnatomicalSite = AnatomicalSite.O
         return AnatomicalSite.SOLE
     if any(tok in s for tok in ("torso", "trunk", "chest", "back", "abdomen", "flank", "buttock")):
         return AnatomicalSite.TORSO
-    if any(tok in s for tok in ("head", "neck", "face", "scalp", "ear", "nose", "cheek", "forehead")):
+    words = set(re.findall(r"[a-z]+", s))
+    if (
+        any(tok in s for tok in ("head", "neck", "face", "scalp", "nose", "cheek", "forehead"))
+        or "ear" in words
+        or "ears" in words
+    ):
         return AnatomicalSite.HEAD_NECK
     if any(tok in s for tok in ("upper", "arm", "forearm", "shoulder", "hand", "elbow", "wrist", "finger", "thumb")):
         return AnatomicalSite.UPPER_EXTREMITY
@@ -478,6 +502,9 @@ def _extract_monet_json(row: pd.Series) -> Optional[str]:
             continue
         if pd.isna(val):
             continue
+        if "pigment" in col_l:
+            monet["pigmentation"] = float(val)
+            continue
         for key in MONET_FEATURE_KEYS:
             if any(part in col_l for part in key.split("_")[:2]):
                 monet[key] = float(val)
@@ -489,14 +516,39 @@ def _parse_milk10k(raw_dir: Path) -> list[_RawLesionRecord]:
     ds_dir = raw_dir / "milk10k"
     if not ds_dir.exists():
         return []
-    csvs = [p for p in sorted(ds_dir.rglob("*.csv")) if p.name == "metadata.csv" or "milk" in p.name.lower()]
-    if not csvs:
-        return []
+
+    s3_meta = ds_dir / "MILK10k_Training_Metadata.csv"
+    if s3_meta.exists():
+        df = pd.read_csv(s3_meta)
+        supp_csv = ds_dir / "MILK10k_Training_Supplement.csv"
+        if supp_csv.exists():
+            supp_df = pd.read_csv(supp_csv)
+            supp_cols = [c for c in ("isic_id", "diagnosis_full", "diagnosis_confirm_type") if c in supp_df.columns]
+            if "isic_id" in supp_cols and len(supp_cols) > 1:
+                df = df.merge(supp_df[supp_cols], on="isic_id", how="left")
+        gt_csv = ds_dir / "MILK10k_Training_GroundTruth.csv"
+        if gt_csv.exists():
+            gt_df = pd.read_csv(gt_csv)
+            gt_cols = [
+                c
+                for c in ("AKIEC", "BCC", "BEN_OTH", "BKL", "DF", "INF", "MAL_OTH", "MEL", "NV", "SCCKA", "VASC")
+                if c in gt_df.columns
+            ]
+            if gt_cols and "lesion_id" in gt_df.columns:
+                gt_df = gt_df.copy()
+                gt_df["dx_11class"] = gt_df[gt_cols].idxmax(axis=1).astype(str).str.lower()
+                df = df.merge(gt_df[["lesion_id", "dx_11class"]], on="lesion_id", how="left")
+    else:
+        csvs = [
+            p
+            for p in sorted(ds_dir.rglob("*.csv"))
+            if p.name == "metadata.csv" or "milk" in p.name.lower()
+        ]
+        if not csvs:
+            return []
+        df = pd.concat([pd.read_csv(c) for c in csvs], ignore_index=True)
 
     lookup = _build_image_lookup(ds_dir)
-    frames = [pd.read_csv(c) for c in csvs]
-    df = pd.concat(frames, ignore_index=True)
-
     grouped: dict[str, list[pd.Series]] = {}
     for _, row in df.iterrows():
         lid = str(row.get("lesion_id") or row.get("isic_id"))
@@ -506,15 +558,18 @@ def _parse_milk10k(raw_dir: Path) -> list[_RawLesionRecord]:
     for lid, rows in grouped.items():
         derm_path: Optional[Path] = None
         clin_path: Optional[Path] = None
+        derm_row: Optional[pd.Series] = None
         base = rows[0]
         for r in rows:
             img_ref = r.get("isic_id") or r.get("image_id") or r.get("filename")
             img_path = _resolve_image_path(ds_dir, img_ref, lookup)
             img_type = str(r.get("image_type") or "").strip().lower()
             if "clin" in img_type or "macro" in img_type:
-                clin_path = img_path
+                clin_path = clin_path or img_path
             else:
-                derm_path = img_path
+                if img_path is not None and derm_row is None:
+                    derm_row = r
+                derm_path = derm_path or img_path
 
         if derm_path is not None and clin_path is not None:
             modality = Modality.PAIRED
@@ -527,8 +582,15 @@ def _parse_milk10k(raw_dir: Path) -> list[_RawLesionRecord]:
 
         raw_pid = base.get("patient_id")
         has_pid = pd.notna(raw_pid) and str(raw_pid).strip() != ""
-        site = _normalize_site(base.get("anatom_site_general") or base.get("anatomical_site"))
-        dx11 = _map_dx_to_11class(base.get("dx_11class") or base.get("diagnosis_2") or base.get("diagnosis"))
+        site = _normalize_site(
+            base.get("anatom_site_general")
+            or base.get("anatomical_site")
+            or base.get("site")
+            or base.get("anatom_site_1")
+        )
+        dx11 = _map_dx_to_11class(
+            base.get("dx_11class") or base.get("diagnosis_2") or base.get("diagnosis") or base.get("diagnosis_full")
+        )
         mal_raw = base.get("malignancy_binary")
         if pd.notna(mal_raw):
             mal = int(float(mal_raw))
@@ -542,8 +604,13 @@ def _parse_milk10k(raw_dir: Path) -> list[_RawLesionRecord]:
             0,
             5,
         )
-        confirm = base.get("diagnosis_confirm_type")
-        biopsed = True if confirm is None or pd.isna(confirm) else _is_histopathology(confirm)
+        confirms = [
+            r.get("diagnosis_confirm_type")
+            for r in rows
+            if pd.notna(r.get("diagnosis_confirm_type")) and str(r.get("diagnosis_confirm_type")).strip()
+        ]
+        biopsed = True if not confirms else any(_is_histopathology(c) for c in confirms)
+        monet_src = derm_row if derm_row is not None else base
 
         records.append(
             _RawLesionRecord(
@@ -563,7 +630,7 @@ def _parse_milk10k(raw_dir: Path) -> list[_RawLesionRecord]:
                 biopsy_proven=biopsed,
                 malignancy_binary=mal,
                 dx_11class=dx11,
-                monet_json=_extract_monet_json(base),
+                monet_json=_extract_monet_json(monet_src),
                 derm7pt_json=None,
                 braaff_json=None,
                 has_ruler_label=False,
@@ -580,11 +647,23 @@ def _parse_bald(raw_dir: Path) -> list[_RawLesionRecord]:
     df = pd.read_csv(meta_csv)
     ann_csv = ds_dir / "github_annotations" / "BALD_metadata_with_annotations_isic.csv"
     if ann_csv.exists():
-        ann_df = pd.read_csv(ann_csv)
+        with ann_csv.open("r", encoding="utf-8", errors="ignore") as f:
+            first_line = f.readline()
+        sep = ";" if ";" in first_line else ","
+        ann_df = pd.read_csv(ann_csv, sep=sep)
         if "isic_id" in ann_df.columns and "isic_id" in df.columns:
             df = df.merge(ann_df, on="isic_id", how="left", suffixes=("", "_ann"))
 
     lookup = _build_image_lookup(ds_dir)
+    braaff_count_map = {
+        "irregular_blotch": "irregular_blotch_count",
+        "parallel_ridge_pattern": "par_ridge_count",
+        "asymmetry_structures": "asy_struct_count",
+        "asymmetry_colors": "asy_color_count",
+        "parallel_furrow_pattern": "par_furrows_count",
+        "fibrillar_pattern": "fib_pattern_count",
+    }
+
     records: list[_RawLesionRecord] = []
     for _, row in df.iterrows():
         isic_id = str(row.get("isic_id")).strip()
@@ -593,17 +672,33 @@ def _parse_bald(raw_dir: Path) -> list[_RawLesionRecord]:
             continue
 
         site = _normalize_site(
-            row.get("anatom_site_general") or row.get("anatomical_site") or row.get("site"),
+            row.get("site")
+            or row.get("anatom_site_3")
+            or row.get("anatom_site_general")
+            or row.get("anatomical_site"),
             default_site=AnatomicalSite.SOLE,
         )
-        bm = str(row.get("benign_malignant") or row.get("diagnosis") or "").lower()
-        mal = 1 if ("malignan" in bm or "melanoma" in bm) else 0
+        bm = str(
+            row.get("benign_malignant")
+            or row.get("diagnosis_1")
+            or row.get("diagnosis_ann")
+            or row.get("diagnosis")
+            or ""
+        ).lower()
+        bm_tokens = set(re.findall(r"[a-z0-9]+", bm))
+        mal = 1 if ("malignan" in bm or "melanoma" in bm or "mel" in bm_tokens) else 0
         dx11 = DX11Class.MEL if mal == 1 else DX11Class.NV
 
-        braaff: dict[str, int] = {}
+        num_rated = row.get("num_rated")
+        n_raters = float(num_rated) if pd.notna(num_rated) and float(num_rated) > 0 else 0.0
+        braaff: dict[str, float] = {}
         for k in BRAAFF_FEATURE_KEYS:
             if k in row and pd.notna(row[k]):
                 braaff[k] = int(float(row[k]))
+            else:
+                cnt_col = braaff_count_map.get(k)
+                if cnt_col and cnt_col in row and pd.notna(row[cnt_col]) and n_raters > 0.0:
+                    braaff[k] = round(min(max(float(row[cnt_col]) / n_raters, 0.0), 1.0), 4)
 
         confirm = row.get("diagnosis_confirm_type")
         biopsed = True if confirm is None or pd.isna(confirm) else _is_histopathology(confirm)
@@ -617,7 +712,7 @@ def _parse_bald(raw_dir: Path) -> list[_RawLesionRecord]:
                 modality=Modality.DERMOSCOPIC,
                 derm_image_path=derm_path,
                 clin_image_path=None,
-                age=_normalize_age(row.get("age_approx") or row.get("age")),
+                age=_normalize_age(row.get("age_approx") or row.get("age_ann") or row.get("age")),
                 sex=_normalize_sex(row.get("sex")),
                 anatomical_site=site,
                 anatomical_domain=derive_anatomical_domain(site),
@@ -1148,9 +1243,13 @@ def _deduplicate_patients(
                 unique_paths.append(p)
 
     phashes: dict[Path, int] = {}
-    for p in unique_paths:
-        arr = np.asarray(Image.open(p).convert("RGB"))
-        phashes[p] = compute_phash_int(arr)
+    if unique_paths:
+        def _hash_one(p: Path) -> tuple[Path, int]:
+            return p, compute_phash_int(_load_rgb_fast(p, max_side=512))
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for p, h_val in pool.map(_hash_one, unique_paths):
+                phashes[p] = h_val
 
     embs = embedding_fn(unique_paths)
     if len(embs) != len(unique_paths):
@@ -1163,25 +1262,32 @@ def _deduplicate_patients(
         if len(indices) < 2:
             return
         slot_paths = [getattr(records[i], slot_attr) for i in indices]
-        slot_hashes = [phashes[p] for p in slot_paths]
+        slot_hashes = np.array([phashes[p] for p in slot_paths], dtype=np.uint64)
         slot_emb_idx = [seen_path_idx[p] for p in slot_paths]
         slot_mat = embs_norm[slot_emb_idx]
         sim_mat = slot_mat @ slot_mat.T
 
-        for a_pos in range(len(indices)):
+        for a_pos in range(len(indices) - 1):
             i = indices[a_pos]
             h_i = slot_hashes[a_pos]
             rec_i = records[i]
-            for b_pos in range(a_pos + 1, len(indices)):
+            xor = np.bitwise_xor(h_i, slot_hashes[a_pos + 1 :])
+            dists = np.unpackbits(xor.view(np.uint8)).reshape(-1, 64).sum(axis=1)
+            sims = sim_mat[a_pos, a_pos + 1 :]
+            cand_offsets = np.where((dists <= 2) | ((dists <= 6) & (sims > 0.90)) | (sims > 0.97))[0]
+            for off in cand_offsets:
+                b_pos = a_pos + 1 + int(off)
                 j = indices[b_pos]
                 if uf.find(i) == uf.find(j):
                     continue
-                if hamming_distance_64(h_i, slot_hashes[b_pos]) <= 6:
+                d_val = int(dists[off])
+                s_val = float(sims[off])
+                if d_val <= 2 or (d_val <= 6 and s_val > 0.90):
                     uf.union(i, j)
                     continue
                 rec_j = records[j]
                 if (
-                    float(sim_mat[a_pos, b_pos]) > 0.97
+                    s_val > 0.97
                     and rec_i.anatomical_site == rec_j.anatomical_site
                     and rec_i.sex != Sex.UNKNOWN
                     and rec_i.sex == rec_j.sex
@@ -1313,11 +1419,42 @@ def _load_dermfm_overlap_stems(overlap_dir: Optional[Path]) -> set[str]:
     for p in overlap_dir.rglob("*"):
         if not p.is_file():
             continue
+        lname = p.name.lower()
+        if "deduplicated" in lname or lname == "overlap_summary.csv":
+            continue
         if p.suffix.lower() == ".csv":
             df = pd.read_csv(p)
-            for col in df.columns:
+            cols_to_read: list[str] = []
+            if len(df.columns) == 1:
+                cols_to_read = list(df.columns)
+            else:
+                for col in df.columns:
+                    if pd.api.types.is_numeric_dtype(df[col]):
+                        continue
+                    col_l = str(col).lower()
+                    if any(tok in col_l for tok in ("image", "img", "file", "isic", "path")) or col_l in {
+                        "id",
+                        "image_id",
+                        "lesion_id",
+                        "patient_id",
+                    }:
+                        cols_to_read.append(col)
+                if not cols_to_read:
+                    for col in df.columns:
+                        if pd.api.types.is_numeric_dtype(df[col]):
+                            continue
+                        sample_vals = df[col].dropna().astype(str).head(10).tolist()
+                        if any(
+                            any(v.lower().endswith(ext) for ext in IMAGE_EXTENSIONS)
+                            or v.startswith(("ISIC_", "PAT_"))
+                            for v in sample_vals
+                        ):
+                            cols_to_read.append(col)
+            for col in cols_to_read:
                 for val in df[col].dropna().astype(str):
-                    stems.add(Path(val.strip()).stem)
+                    cleaned = val.strip()
+                    if cleaned:
+                        stems.add(Path(cleaned).stem)
         elif p.suffix.lower() == ".json":
             obj = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(obj, list):

@@ -13,7 +13,11 @@ from backend.core.dependencies import resolve_device
 from backend.core.schemas import BackboneId
 from backend.models.backbone_adapter import BackboneAdapter
 from backend.models.dual_stream import DualViewFusionNet
-from scripts.train_multiview import MasterIndexDataset
+from scripts.train_multiview import (
+    CachedFeatureDataset,
+    MasterIndexDataset,
+    extract_or_load_frozen_features,
+)
 
 
 def export_predictions(
@@ -23,6 +27,7 @@ def export_predictions(
     output_parquet: Path,
     batch_size: int = 32,
     pretrained_backbone: bool = True,
+    feature_cache_path: Optional[Path] = None,
 ) -> Path:
     """Run batched inference over master_index and export p_mal + z_joint for downstream scripts."""
     device = resolve_device()
@@ -38,33 +43,54 @@ def export_predictions(
     ).eval()
     fusion = DualViewFusionNet(backbone_dim=backbone.embed_dim).to(device).eval()
 
+    has_lora = False
     if checkpoint_path is not None and checkpoint_path.exists():
         ckpt = torch.load(checkpoint_path, map_location=device, weights_only=False)
         if "fusion_state_dict" in ckpt:
             fusion.load_state_dict(ckpt["fusion_state_dict"], strict=True)
         if "backbone_lora_state_dict" in ckpt and ckpt["backbone_lora_state_dict"]:
+            has_lora = True
             backbone.vision_model.load_state_dict(ckpt["backbone_lora_state_dict"], strict=False)
         if "temperature" in ckpt:
             with torch.no_grad():
                 fusion.temperature.fill_(float(ckpt["temperature"]))
 
-    loader = DataLoader(
-        MasterIndexDataset(df, backbone.preprocess),
-        batch_size=batch_size,
-        shuffle=False,
-        num_workers=0,
-    )
+    if not has_lora:
+        feats = extract_or_load_frozen_features(
+            df=df,
+            backbone=backbone,
+            device=device,
+            cache_path=feature_cache_path,
+            batch_size=max(batch_size, 64),
+        )
+        loader = DataLoader(
+            CachedFeatureDataset(df, feats),
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=0,
+        )
+    else:
+        loader = DataLoader(
+            MasterIndexDataset(df, backbone.preprocess),
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=0,
+        )
 
     p_mals: list[float] = []
     z_joints: list[list[float]] = []
 
     with torch.no_grad():
         for batch in loader:
-            x_derm = batch["x_derm"].to(device)
-            x_clin = batch["x_clin"].to(device)
             mod_mask = batch["modality_mask"].to(device)
-            derm_cls, _ = backbone.encode_image(x_derm)
-            clin_cls, _ = backbone.encode_image(x_clin)
+            if not has_lora:
+                derm_cls = batch["derm_cls"].to(device)
+                clin_cls = batch["clin_cls"].to(device)
+            else:
+                x_derm = batch["x_derm"].to(device)
+                x_clin = batch["x_clin"].to(device)
+                derm_cls, _ = backbone.encode_image(x_derm)
+                clin_cls, _ = backbone.encode_image(x_clin)
             out = fusion(
                 derm_cls=derm_cls,
                 clin_cls=clin_cls,
@@ -107,6 +133,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     ckpt_path = args.checkpoint or Path(f"data/weights/v2_{args.backbone.value}.pt")
     out_path = args.output_parquet or Path(f"data/processed/predictions_{args.backbone.value}.parquet")
+    cache_path = Path(f"data/processed/features_{args.backbone.value}.pt")
 
     written = export_predictions(
         master_parquet=master_path,
@@ -114,6 +141,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         backbone_id=args.backbone,
         output_parquet=out_path,
         batch_size=args.batch_size,
+        feature_cache_path=cache_path,
     )
     print(f"Exported predictions parquet -> {written}")
     return 0
