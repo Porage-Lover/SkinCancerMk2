@@ -34,6 +34,8 @@ data/study_cache/
 data/study.db*
 data/chroma_db/
 data/reference_docs/
+data/colab_upload/
+data/colab_images/
 Stuff/
 
 # OS

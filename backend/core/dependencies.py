@@ -151,7 +151,19 @@ class ModelRegistry:
                 if "concepts_state_dict" in ckpt:
                     concepts.load_state_dict(ckpt["concepts_state_dict"], strict=True)
                 if "backbone_lora_state_dict" in ckpt and ckpt["backbone_lora_state_dict"]:
-                    adapter.vision_model.load_state_dict(ckpt["backbone_lora_state_dict"], strict=False)
+                    lora_r = int(ckpt.get("lora_r", 8))
+                    lora_alpha = int(ckpt.get("lora_alpha", lora_r * 2))
+                    lora_targets = ckpt.get("lora_target_modules")
+                    adapter.load_lora_state_dict(
+                        ckpt["backbone_lora_state_dict"],
+                        lora_r=lora_r,
+                        lora_alpha=lora_alpha,
+                        target_modules=list(lora_targets) if lora_targets else None,
+                    )
+                    adapter.eval()
+                if "temperature" in ckpt:
+                    with torch.no_grad():
+                        fusion.temperature.fill_(float(ckpt["temperature"]))
             else:
                 logger.warning("Trained v2 checkpoint not found at %s; using freshly initialized heads.", ckpt_path)
 

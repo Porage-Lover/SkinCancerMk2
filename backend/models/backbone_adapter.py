@@ -101,6 +101,10 @@ class BackboneAdapter(nn.Module):
         self._backend_kind: str = ""
         self.vision_model: nn.Module
         self.embed_dim: int
+        self.lora_enabled: bool = False
+        self.lora_r: int = 0
+        self.lora_alpha: int = 0
+        self.lora_target_modules: list[str] = []
 
         if self.backbone_id == BackboneId.DERMFM_ZERO:
             self._init_dermfm_zero(pretrained=pretrained)
@@ -206,7 +210,8 @@ class BackboneAdapter(nn.Module):
             return cls_feat, patch_tokens
 
         visual = self.vision_model
-        if type(visual).__name__ == "PanDermVisualWrapper":
+        base_visual = visual.get_base_model() if hasattr(visual, "get_base_model") else visual
+        if type(base_visual).__name__ == "PanDermVisualWrapper":
             out = visual(tensor)
             if isinstance(out, tuple) and len(out) == 2:
                 return out
@@ -238,6 +243,90 @@ class BackboneAdapter(nn.Module):
         if isinstance(pooled, tuple) and len(pooled) == 2:
             return pooled
         return pooled, pooled.unsqueeze(1)
+
+    def apply_lora(
+        self,
+        lora_r: int = 16,
+        lora_alpha: Optional[int] = None,
+        lora_dropout: float = 0.05,
+        target_modules: Optional[list[str]] = None,
+    ) -> list[str]:
+        """Freeze base weights and attach PEFT LoRA adapters to backbone Linear layers."""
+        if self.lora_enabled:
+            return list(self.lora_target_modules)
+
+        from peft import LoraConfig, get_peft_model
+
+        for param in self.vision_model.parameters():
+            param.requires_grad = False
+
+        if target_modules is None:
+            leaf_names = {
+                name.split(".")[-1]
+                for name, mod in self.vision_model.named_modules()
+                if isinstance(mod, nn.Linear)
+            }
+            if "qkv" in leaf_names:
+                resolved_targets = [m for m in ("qkv", "proj") if m in leaf_names]
+            else:
+                resolved_targets = [m for m in ("out_proj", "c_fc", "c_proj") if m in leaf_names]
+        else:
+            resolved_targets = list(target_modules)
+
+        if not resolved_targets:
+            raise ValueError(
+                f"No matching LoRA target modules found on {type(self.vision_model).__name__}."
+            )
+
+        alpha = int(lora_alpha) if lora_alpha is not None else int(lora_r) * 2
+        config = LoraConfig(
+            r=int(lora_r),
+            lora_alpha=alpha,
+            target_modules=resolved_targets,
+            lora_dropout=float(lora_dropout),
+            bias="none",
+        )
+        self.vision_model = get_peft_model(self.vision_model, config).to(self.device_target)
+        self.lora_enabled = True
+        self.lora_r = int(lora_r)
+        self.lora_alpha = alpha
+        self.lora_target_modules = list(resolved_targets)
+        return list(self.lora_target_modules)
+
+    def extract_lora_state_dict(self) -> dict[str, torch.Tensor]:
+        """Extract only trainable LoRA adapter tensors (safe for redistribution)."""
+        return {
+            k: v.detach().cpu().clone()
+            for k, v in self.vision_model.state_dict().items()
+            if "lora_" in k
+        }
+
+    def load_lora_state_dict(
+        self,
+        lora_state_dict: dict[str, torch.Tensor],
+        lora_r: int = 8,
+        lora_alpha: Optional[int] = None,
+        target_modules: Optional[list[str]] = None,
+    ) -> None:
+        """Attach matching PEFT LoRA modules and load saved LoRA adapter weights."""
+        if not lora_state_dict:
+            return
+        was_training = self.training
+        self.apply_lora(
+            lora_r=lora_r,
+            lora_alpha=lora_alpha,
+            lora_dropout=0.0,
+            target_modules=target_modules,
+        )
+        incompat = self.vision_model.load_state_dict(lora_state_dict, strict=False)
+        missing_lora = [k for k in incompat.missing_keys if "lora_" in k]
+        if incompat.unexpected_keys or missing_lora:
+            raise RuntimeError(
+                f"Failed to bind LoRA state_dict cleanly: unexpected={incompat.unexpected_keys}, "
+                f"missing_lora={missing_lora}"
+            )
+        if not was_training:
+            self.vision_model.eval()
 
     def forward(self, tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         return self.encode_image(tensor)

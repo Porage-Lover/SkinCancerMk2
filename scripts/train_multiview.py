@@ -4,15 +4,18 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
+import math
 from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
 import pandas as pd
+from sklearn.metrics import roc_auc_score
 import torch
 import torch.nn.functional as F
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset
+from torchvision import transforms
 
 from backend.core.schemas import AnatomicalDomain, AnatomicalSite, BackboneId, DX11Class, Modality, Sex
 from backend.models.backbone_adapter import BackboneAdapter
@@ -112,9 +115,30 @@ def _build_row_targets(row: pd.Series) -> dict[str, object]:
 class MasterIndexDataset(Dataset):
     """PyTorch Dataset backed by master_index.parquet (strictly excludes FST from inputs)."""
 
-    def __init__(self, df: pd.DataFrame, preprocess_fn) -> None:
+    def __init__(self, df: pd.DataFrame, preprocess_fn, is_train: bool = False) -> None:
         self.df = df.reset_index(drop=True)
         self.preprocess_fn = preprocess_fn
+        self.is_train = bool(is_train)
+        self.train_aug = (
+            transforms.Compose(
+                [
+                    transforms.RandomHorizontalFlip(p=0.5),
+                    transforms.RandomVerticalFlip(p=0.5),
+                    transforms.RandomChoice(
+                        [
+                            transforms.Lambda(lambda img: img),
+                            transforms.Lambda(lambda img: img.rotate(90)),
+                            transforms.Lambda(lambda img: img.rotate(180)),
+                            transforms.Lambda(lambda img: img.rotate(270)),
+                            transforms.RandomRotation(degrees=20),
+                        ]
+                    ),
+                    transforms.ColorJitter(brightness=0.08, contrast=0.08, saturation=0.06, hue=0.01),
+                ]
+            )
+            if self.is_train
+            else None
+        )
 
     def __len__(self) -> int:
         return len(self.df)
@@ -122,7 +146,10 @@ class MasterIndexDataset(Dataset):
     def _load_tensor(self, path_val: object) -> tuple[torch.Tensor, float]:
         if path_val is None or (isinstance(path_val, float) and np.isnan(path_val)) or not str(path_val).strip():
             return torch.zeros(3, 224, 224, dtype=torch.float32), 0.0
-        img = Image.open(Path(str(path_val))).convert("RGB")
+        with Image.open(Path(str(path_val))) as im:
+            img = im.convert("RGB")
+        if self.train_aug is not None:
+            img = self.train_aug(img)
         return self.preprocess_fn(img), 1.0
 
     def __getitem__(self, idx: int) -> dict[str, object]:
@@ -242,17 +269,103 @@ def extract_or_load_frozen_features(
     return payload
 
 
-def _maybe_apply_lora(backbone: BackboneAdapter, lora_r: int = 8) -> None:
-    from peft import LoraConfig, get_peft_model
+def encode_active_views(
+    backbone: BackboneAdapter,
+    x_derm: torch.Tensor,
+    x_clin: torch.Tensor,
+    mod_mask: torch.Tensor,
+    device: torch.device,
+    amp_dtype: Optional[torch.dtype] = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Encode only present dermoscopy/clinical slots under optional CUDA autocast, returning FP32 CLS tensors."""
+    batch_size = int(mod_mask.shape[0])
+    dim = int(backbone.embed_dim)
+    derm_cls = torch.zeros((batch_size, dim), device=device, dtype=torch.float32)
+    clin_cls = torch.zeros((batch_size, dim), device=device, dtype=torch.float32)
+    amp_enabled = device.type == "cuda" and amp_dtype is not None
 
-    config = LoraConfig(
-        r=lora_r,
-        lora_alpha=lora_r * 2,
-        target_modules=["qkv", "proj", "out_proj"],
-        lora_dropout=0.05,
-        bias="none",
+    derm_idx = torch.nonzero(mod_mask[:, 0] > 0.5, as_tuple=False).squeeze(-1)
+    if derm_idx.numel() > 0:
+        with torch.amp.autocast(device_type="cuda", dtype=amp_dtype, enabled=amp_enabled):
+            c_d, _ = backbone.encode_image(x_derm.index_select(0, derm_idx))
+        derm_cls = derm_cls.index_copy(0, derm_idx, c_d.float())
+
+    clin_idx = torch.nonzero(mod_mask[:, 1] > 0.5, as_tuple=False).squeeze(-1)
+    if clin_idx.numel() > 0:
+        with torch.amp.autocast(device_type="cuda", dtype=amp_dtype, enabled=amp_enabled):
+            c_c, _ = backbone.encode_image(x_clin.index_select(0, clin_idx))
+        clin_cls = clin_cls.index_copy(0, clin_idx, c_c.float())
+
+    return derm_cls, clin_cls
+
+
+def _compute_batch_loss(
+    batch: dict[str, Any],
+    derm_cls: torch.Tensor,
+    clin_cls: torch.Tensor,
+    mod_mask: torch.Tensor,
+    fusion: DualViewFusionNet,
+    qc_mlp: QCArtifactMLP,
+    concepts: ConceptRouter,
+    device: torch.device,
+    non_blocking: bool = False,
+) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    out = fusion(
+        derm_cls=derm_cls,
+        clin_cls=clin_cls,
+        modality_mask=mod_mask,
+        age_norm=batch["age_norm"].to(device, non_blocking=non_blocking),
+        sex_id=batch["sex_id"].to(device, non_blocking=non_blocking),
+        site_id=batch["site_id"].to(device, non_blocking=non_blocking),
+        domain_id=batch["domain_id"].to(device, non_blocking=non_blocking),
     )
-    backbone.vision_model = get_peft_model(backbone.vision_model, config)
+    loss_cls = compute_dual_stream_loss(
+        out["logits_mal"],
+        out["logits_11class"],
+        batch["y_mal"].to(device, non_blocking=non_blocking),
+        batch["y_11class"].to(device, non_blocking=non_blocking),
+    )
+
+    has_derm = mod_mask[:, 0:1] > 0.5
+    primary_emb = torch.where(has_derm, derm_cls, clin_cls)
+    qc_logits = qc_mlp(primary_emb, batch["modality_onehot"].to(device, non_blocking=non_blocking))
+    loss_qc = compute_qc_mlp_loss(
+        qc_logits,
+        batch["monet_target"].to(device, non_blocking=non_blocking),
+        batch["monet_mask"].to(device, non_blocking=non_blocking),
+        batch["ruler_target"].to(device, non_blocking=non_blocking),
+        batch["has_ruler_label"].to(device, non_blocking=non_blocking),
+    )
+
+    loss_concept = torch.tensor(0.0, device=device)
+    derm_active = mod_mask[:, 0] > 0.5
+    if torch.any(derm_active):
+        d7_mask = batch["d7_mask"].to(device, non_blocking=non_blocking)[derm_active]
+        if torch.any(d7_mask > 0.5):
+            d7_logits = concepts.derm7pt(derm_cls[derm_active])
+            bce_d7 = F.binary_cross_entropy_with_logits(
+                d7_logits,
+                batch["d7_target"].to(device, non_blocking=non_blocking)[derm_active],
+                reduction="none",
+            )
+            loss_concept = loss_concept + (bce_d7 * d7_mask).sum() / d7_mask.sum().clamp_min(1.0)
+
+        br_mask = batch["braaff_mask"].to(device, non_blocking=non_blocking)[derm_active]
+        if torch.any(br_mask > 0.5):
+            br_logits = concepts.braaff(derm_cls[derm_active])
+            bce_br = F.binary_cross_entropy_with_logits(
+                br_logits,
+                batch["braaff_target"].to(device, non_blocking=non_blocking)[derm_active],
+                reduction="none",
+            )
+            loss_concept = loss_concept + (bce_br * br_mask).sum() / br_mask.sum().clamp_min(1.0)
+
+    total = loss_cls + 0.2 * loss_qc + 0.3 * loss_concept
+    return total, out
+
+
+def _clone_cpu_state(module: torch.nn.Module) -> dict[str, torch.Tensor]:
+    return {k: v.detach().cpu().clone() for k, v in module.state_dict().items()}
 
 
 def train_multiview(
@@ -266,6 +379,8 @@ def train_multiview(
     lora_r: int = 8,
     pretrained_backbone: bool = True,
     feature_cache_path: Optional[Path] = None,
+    lora_lr: float = 1e-4,
+    num_workers: Optional[int] = None,
 ) -> Path:
     if torch.cuda.is_available():
         device = torch.device("cuda")
@@ -284,11 +399,20 @@ def train_multiview(
     for param in backbone.parameters():
         param.requires_grad = False
     if enable_lora:
-        _maybe_apply_lora(backbone, lora_r=lora_r)
+        backbone.apply_lora(lora_r=lora_r)
 
     fusion = DualViewFusionNet(backbone_dim=backbone.embed_dim).to(device)
     qc_mlp = QCArtifactMLP(embed_dim=backbone.embed_dim).to(device)
     concepts = ConceptRouter(embed_dim=backbone.embed_dim).to(device)
+
+    resolved_workers = (4 if device.type == "cuda" else 0) if num_workers is None else int(num_workers)
+    pin_mem = device.type == "cuda"
+    amp_dtype = (
+        (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)
+        if (device.type == "cuda" and enable_lora)
+        else None
+    )
+    scaler = torch.amp.GradScaler("cuda", enabled=(amp_dtype == torch.float16))
 
     use_cached_features = not enable_lora
     if use_cached_features:
@@ -314,124 +438,201 @@ def train_multiview(
         )
     else:
         train_loader = DataLoader(
-            MasterIndexDataset(train_df, backbone.preprocess),
+            MasterIndexDataset(train_df, backbone.preprocess, is_train=True),
             batch_size=batch_size,
             shuffle=True,
-            num_workers=0,
+            num_workers=resolved_workers,
+            pin_memory=pin_mem,
+            persistent_workers=(resolved_workers > 0),
         )
         val_loader = DataLoader(
-            MasterIndexDataset(val_df, backbone.preprocess),
+            MasterIndexDataset(val_df, backbone.preprocess, is_train=False),
             batch_size=batch_size,
             shuffle=False,
-            num_workers=0,
+            num_workers=resolved_workers,
+            pin_memory=pin_mem,
+            persistent_workers=(resolved_workers > 0),
         )
 
-    params = (
-        list(fusion.parameters())
-        + list(qc_mlp.parameters())
-        + list(concepts.parameters())
-        + [p for p in backbone.parameters() if p.requires_grad]
-    )
-    optimizer = torch.optim.AdamW(params, lr=lr, weight_decay=1e-2)
+    head_params = list(fusion.parameters()) + list(qc_mlp.parameters()) + list(concepts.parameters())
+    lora_params = [p for p in backbone.parameters() if p.requires_grad]
+    param_groups: list[dict[str, Any]] = [{"params": head_params, "lr": lr}]
+    if lora_params:
+        param_groups.append({"params": lora_params, "lr": lora_lr})
+    all_trainable_params = head_params + lora_params
+    optimizer = torch.optim.AdamW(param_groups, lr=lr, weight_decay=1e-2)
+
+    steps_per_epoch = max(len(train_loader), 1)
+    total_steps = max(epochs * steps_per_epoch, 1)
+    warmup_steps = min(steps_per_epoch, total_steps)
+
+    def _lr_lambda(step_idx: int) -> float:
+        if warmup_steps > 1 and step_idx < warmup_steps:
+            return 0.1 + 0.9 * (float(step_idx + 1) / float(warmup_steps))
+        denom = max(total_steps - warmup_steps, 1)
+        progress = min(max(float(step_idx - warmup_steps) / float(denom), 0.0), 1.0)
+        return 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=_lr_lambda)
+
+    best_score = -float("inf")
+    best_snapshot: Optional[dict[str, Any]] = None
 
     for epoch in range(1, epochs + 1):
         fusion.train()
         qc_mlp.train()
         concepts.train()
+        if enable_lora:
+            backbone.train()
+        else:
+            backbone.eval()
+
         total_loss = 0.0
         for batch in train_loader:
-            optimizer.zero_grad()
-            mod_mask = batch["modality_mask"].to(device)
+            optimizer.zero_grad(set_to_none=True)
+            mod_mask = batch["modality_mask"].to(device, non_blocking=pin_mem)
             if use_cached_features:
-                derm_cls = batch["derm_cls"].to(device)
-                clin_cls = batch["clin_cls"].to(device)
+                derm_cls = batch["derm_cls"].to(device, non_blocking=pin_mem)
+                clin_cls = batch["clin_cls"].to(device, non_blocking=pin_mem)
             else:
-                x_derm = batch["x_derm"].to(device)
-                x_clin = batch["x_clin"].to(device)
-                with torch.set_grad_enabled(enable_lora):
-                    derm_cls, _ = backbone.encode_image(x_derm)
-                    clin_cls, _ = backbone.encode_image(x_clin)
+                x_derm = batch["x_derm"].to(device, non_blocking=pin_mem)
+                x_clin = batch["x_clin"].to(device, non_blocking=pin_mem)
+                derm_cls, clin_cls = encode_active_views(
+                    backbone=backbone,
+                    x_derm=x_derm,
+                    x_clin=x_clin,
+                    mod_mask=mod_mask,
+                    device=device,
+                    amp_dtype=amp_dtype,
+                )
 
-            out = fusion(
+            loss, _ = _compute_batch_loss(
+                batch=batch,
                 derm_cls=derm_cls,
                 clin_cls=clin_cls,
-                modality_mask=mod_mask,
-                age_norm=batch["age_norm"].to(device),
-                sex_id=batch["sex_id"].to(device),
-                site_id=batch["site_id"].to(device),
-                domain_id=batch["domain_id"].to(device),
+                mod_mask=mod_mask,
+                fusion=fusion,
+                qc_mlp=qc_mlp,
+                concepts=concepts,
+                device=device,
+                non_blocking=pin_mem,
             )
-            loss_cls = compute_dual_stream_loss(
-                out["logits_mal"],
-                out["logits_11class"],
-                batch["y_mal"].to(device),
-                batch["y_11class"].to(device),
-            )
-
-            # Primary embedding for QC MLP: prefer derm when present else clin
-            has_derm = mod_mask[:, 0:1] > 0.5
-            primary_emb = torch.where(has_derm, derm_cls, clin_cls)
-            qc_logits = qc_mlp(primary_emb, batch["modality_onehot"].to(device))
-            loss_qc = compute_qc_mlp_loss(
-                qc_logits,
-                batch["monet_target"].to(device),
-                batch["monet_mask"].to(device),
-                batch["ruler_target"].to(device),
-                batch["has_ruler_label"].to(device),
-            )
-
-            loss_concept = torch.tensor(0.0, device=device)
-            derm_active = mod_mask[:, 0] > 0.5
-            if torch.any(derm_active):
-                d7_mask = batch["d7_mask"].to(device)[derm_active]
-                if torch.any(d7_mask > 0.5):
-                    d7_logits = concepts.derm7pt(derm_cls[derm_active])
-                    bce_d7 = F.binary_cross_entropy_with_logits(
-                        d7_logits, batch["d7_target"].to(device)[derm_active], reduction="none"
-                    )
-                    loss_concept = loss_concept + (bce_d7 * d7_mask).sum() / d7_mask.sum().clamp_min(1.0)
-
-                br_mask = batch["braaff_mask"].to(device)[derm_active]
-                if torch.any(br_mask > 0.5):
-                    br_logits = concepts.braaff(derm_cls[derm_active])
-                    bce_br = F.binary_cross_entropy_with_logits(
-                        br_logits, batch["braaff_target"].to(device)[derm_active], reduction="none"
-                    )
-                    loss_concept = loss_concept + (bce_br * br_mask).sum() / br_mask.sum().clamp_min(1.0)
-
-            loss = loss_cls + 0.2 * loss_qc + 0.3 * loss_concept
-            loss.backward()
-            optimizer.step()
+            if scaler.is_enabled():
+                scaler.scale(loss).backward()
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(all_trainable_params, max_norm=1.0)
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(all_trainable_params, max_norm=1.0)
+                optimizer.step()
+            scheduler.step()
             total_loss += float(loss.item())
 
-        logger.info("Epoch %d/%d loss=%.4f", epoch, epochs, total_loss / max(len(train_loader), 1))
+        # Validation pass for best-checkpoint selection
+        fusion.eval()
+        qc_mlp.eval()
+        concepts.eval()
+        backbone.eval()
+        epoch_val_logits, epoch_val_labels = [], []
+        val_loss_sum = 0.0
+        with torch.no_grad():
+            for batch in val_loader:
+                mod_mask = batch["modality_mask"].to(device, non_blocking=pin_mem)
+                if use_cached_features:
+                    derm_cls = batch["derm_cls"].to(device, non_blocking=pin_mem)
+                    clin_cls = batch["clin_cls"].to(device, non_blocking=pin_mem)
+                else:
+                    x_derm = batch["x_derm"].to(device, non_blocking=pin_mem)
+                    x_clin = batch["x_clin"].to(device, non_blocking=pin_mem)
+                    derm_cls, clin_cls = encode_active_views(
+                        backbone=backbone,
+                        x_derm=x_derm,
+                        x_clin=x_clin,
+                        mod_mask=mod_mask,
+                        device=device,
+                        amp_dtype=amp_dtype,
+                    )
+                v_loss, v_out = _compute_batch_loss(
+                    batch=batch,
+                    derm_cls=derm_cls,
+                    clin_cls=clin_cls,
+                    mod_mask=mod_mask,
+                    fusion=fusion,
+                    qc_mlp=qc_mlp,
+                    concepts=concepts,
+                    device=device,
+                    non_blocking=pin_mem,
+                )
+                val_loss_sum += float(v_loss.item())
+                epoch_val_logits.append(v_out["logits_mal"].cpu())
+                epoch_val_labels.append(batch["y_mal"].cpu())
+
+        cat_val_logits = torch.cat(epoch_val_logits, dim=0)
+        cat_val_labels = torch.cat(epoch_val_labels, dim=0).numpy()
+        val_probs = torch.softmax(cat_val_logits, dim=-1)[:, 1].numpy()
+        if len(np.unique(cat_val_labels)) >= 2:
+            val_metric = float(roc_auc_score(cat_val_labels, val_probs))
+            score = val_metric
+        else:
+            val_metric = float("nan")
+            score = -val_loss_sum / max(len(val_loader), 1)
+
+        avg_train_loss = total_loss / steps_per_epoch
+        msg = f"Epoch {epoch}/{epochs} train_loss={avg_train_loss:.4f} val_auroc={val_metric:.4f}"
+        print(msg, flush=True)
+        logger.info(msg)
+
+        if score >= best_score:
+            best_score = score
+            best_snapshot = {
+                "fusion": _clone_cpu_state(fusion),
+                "qc_mlp": _clone_cpu_state(qc_mlp),
+                "concepts": _clone_cpu_state(concepts),
+                "lora": backbone.extract_lora_state_dict() if enable_lora else {},
+            }
+
+    if best_snapshot is not None:
+        fusion.load_state_dict(best_snapshot["fusion"], strict=True)
+        qc_mlp.load_state_dict(best_snapshot["qc_mlp"], strict=True)
+        concepts.load_state_dict(best_snapshot["concepts"], strict=True)
+        if enable_lora and best_snapshot["lora"]:
+            backbone.vision_model.load_state_dict(best_snapshot["lora"], strict=False)
 
     # Post-hoc temperature scaling + 500-bootstrap Platt concept calibration on val
     fusion.eval()
     concepts.eval()
+    backbone.eval()
     val_logits, val_labels = [], []
     d7_logits_list, d7_targets_list, d7_masks_list = [], [], []
     br_logits_list, br_targets_list, br_masks_list = [], [], []
 
     with torch.no_grad():
         for batch in val_loader:
-            mod_mask = batch["modality_mask"].to(device)
+            mod_mask = batch["modality_mask"].to(device, non_blocking=pin_mem)
             if use_cached_features:
-                derm_cls = batch["derm_cls"].to(device)
-                clin_cls = batch["clin_cls"].to(device)
+                derm_cls = batch["derm_cls"].to(device, non_blocking=pin_mem)
+                clin_cls = batch["clin_cls"].to(device, non_blocking=pin_mem)
             else:
-                x_derm = batch["x_derm"].to(device)
-                x_clin = batch["x_clin"].to(device)
-                derm_cls, _ = backbone.encode_image(x_derm)
-                clin_cls, _ = backbone.encode_image(x_clin)
+                x_derm = batch["x_derm"].to(device, non_blocking=pin_mem)
+                x_clin = batch["x_clin"].to(device, non_blocking=pin_mem)
+                derm_cls, clin_cls = encode_active_views(
+                    backbone=backbone,
+                    x_derm=x_derm,
+                    x_clin=x_clin,
+                    mod_mask=mod_mask,
+                    device=device,
+                    amp_dtype=amp_dtype,
+                )
             out = fusion(
                 derm_cls=derm_cls,
                 clin_cls=clin_cls,
                 modality_mask=mod_mask,
-                age_norm=batch["age_norm"].to(device),
-                sex_id=batch["sex_id"].to(device),
-                site_id=batch["site_id"].to(device),
-                domain_id=batch["domain_id"].to(device),
+                age_norm=batch["age_norm"].to(device, non_blocking=pin_mem),
+                sex_id=batch["sex_id"].to(device, non_blocking=pin_mem),
+                site_id=batch["site_id"].to(device, non_blocking=pin_mem),
+                domain_id=batch["domain_id"].to(device, non_blocking=pin_mem),
             )
             val_logits.append(out["logits_mal"].cpu())
             val_labels.append(batch["y_mal"].cpu())
@@ -466,19 +667,21 @@ def train_multiview(
     output_dir.mkdir(parents=True, exist_ok=True)
     ckpt_path = output_dir / f"v2_{backbone_id.value}.pt"
     # Save ONLY custom fusion/QC/concept/LoRA weights (never redistribute CC BY-NC-ND 4.0 base weights)
-    payload = {
+    payload: dict[str, Any] = {
         "backbone_id": backbone_id.value,
         "backbone_dim": backbone.embed_dim,
         "temperature": t_star,
         "ruler_head_trained": ruler_trained,
+        "lora_enabled": bool(enable_lora),
+        "lora_r": int(backbone.lora_r),
+        "lora_alpha": int(backbone.lora_alpha),
+        "lora_target_modules": list(backbone.lora_target_modules),
         "fusion_state_dict": fusion.state_dict(),
         "qc_mlp_state_dict": qc_mlp.state_dict(),
         "concepts_state_dict": concepts.state_dict(),
     }
     if enable_lora:
-        payload["backbone_lora_state_dict"] = {
-            k: v.cpu() for k, v in backbone.vision_model.state_dict().items() if "lora_" in k
-        }
+        payload["backbone_lora_state_dict"] = backbone.extract_lora_state_dict()
     torch.save(payload, ckpt_path)
     return ckpt_path
 
@@ -491,8 +694,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=3e-4)
-    parser.add_argument("--enable-lora", action="store_true")
+    parser.add_argument("--lora-lr", type=float, default=1e-4)
+    parser.add_argument("--enable-lora", "--lora-unfreeze", dest="enable_lora", action="store_true")
     parser.add_argument("--lora-r", type=int, default=8)
+    parser.add_argument("--num-workers", type=int, default=None)
     args = parser.parse_args(argv)
 
     ckpt = train_multiview(
@@ -505,6 +710,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         enable_lora=args.enable_lora,
         lora_r=args.lora_r,
         feature_cache_path=Path(f"data/processed/features_{args.backbone.value}.pt"),
+        lora_lr=args.lora_lr,
+        num_workers=args.num_workers,
     )
     print(f"Saved adapter checkpoint: {ckpt}")
     return 0

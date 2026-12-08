@@ -16,6 +16,7 @@ from backend.models.dual_stream import DualViewFusionNet
 from scripts.train_multiview import (
     CachedFeatureDataset,
     MasterIndexDataset,
+    encode_active_views,
     extract_or_load_frozen_features,
 )
 
@@ -28,6 +29,7 @@ def export_predictions(
     batch_size: int = 32,
     pretrained_backbone: bool = True,
     feature_cache_path: Optional[Path] = None,
+    num_workers: Optional[int] = None,
 ) -> Path:
     """Run batched inference over master_index and export p_mal + z_joint for downstream scripts."""
     device = resolve_device()
@@ -50,10 +52,27 @@ def export_predictions(
             fusion.load_state_dict(ckpt["fusion_state_dict"], strict=True)
         if "backbone_lora_state_dict" in ckpt and ckpt["backbone_lora_state_dict"]:
             has_lora = True
-            backbone.vision_model.load_state_dict(ckpt["backbone_lora_state_dict"], strict=False)
+            lora_r = int(ckpt.get("lora_r", 8))
+            lora_alpha = int(ckpt.get("lora_alpha", lora_r * 2))
+            lora_targets = ckpt.get("lora_target_modules")
+            backbone.load_lora_state_dict(
+                ckpt["backbone_lora_state_dict"],
+                lora_r=lora_r,
+                lora_alpha=lora_alpha,
+                target_modules=list(lora_targets) if lora_targets else None,
+            )
+            backbone.eval()
         if "temperature" in ckpt:
             with torch.no_grad():
                 fusion.temperature.fill_(float(ckpt["temperature"]))
+
+    resolved_workers = (4 if device.type == "cuda" else 0) if num_workers is None else int(num_workers)
+    pin_mem = device.type == "cuda"
+    amp_dtype = (
+        (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16)
+        if device.type == "cuda"
+        else None
+    )
 
     if not has_lora:
         feats = extract_or_load_frozen_features(
@@ -71,10 +90,12 @@ def export_predictions(
         )
     else:
         loader = DataLoader(
-            MasterIndexDataset(df, backbone.preprocess),
+            MasterIndexDataset(df, backbone.preprocess, is_train=False),
             batch_size=batch_size,
             shuffle=False,
-            num_workers=0,
+            num_workers=resolved_workers,
+            pin_memory=pin_mem,
+            persistent_workers=(resolved_workers > 0),
         )
 
     p_mals: list[float] = []
@@ -82,23 +103,29 @@ def export_predictions(
 
     with torch.no_grad():
         for batch in loader:
-            mod_mask = batch["modality_mask"].to(device)
+            mod_mask = batch["modality_mask"].to(device, non_blocking=pin_mem)
             if not has_lora:
-                derm_cls = batch["derm_cls"].to(device)
-                clin_cls = batch["clin_cls"].to(device)
+                derm_cls = batch["derm_cls"].to(device, non_blocking=pin_mem)
+                clin_cls = batch["clin_cls"].to(device, non_blocking=pin_mem)
             else:
-                x_derm = batch["x_derm"].to(device)
-                x_clin = batch["x_clin"].to(device)
-                derm_cls, _ = backbone.encode_image(x_derm)
-                clin_cls, _ = backbone.encode_image(x_clin)
+                x_derm = batch["x_derm"].to(device, non_blocking=pin_mem)
+                x_clin = batch["x_clin"].to(device, non_blocking=pin_mem)
+                derm_cls, clin_cls = encode_active_views(
+                    backbone=backbone,
+                    x_derm=x_derm,
+                    x_clin=x_clin,
+                    mod_mask=mod_mask,
+                    device=device,
+                    amp_dtype=amp_dtype,
+                )
             out = fusion(
                 derm_cls=derm_cls,
                 clin_cls=clin_cls,
                 modality_mask=mod_mask,
-                age_norm=batch["age_norm"].to(device),
-                sex_id=batch["sex_id"].to(device),
-                site_id=batch["site_id"].to(device),
-                domain_id=batch["domain_id"].to(device),
+                age_norm=batch["age_norm"].to(device, non_blocking=pin_mem),
+                sex_id=batch["sex_id"].to(device, non_blocking=pin_mem),
+                site_id=batch["site_id"].to(device, non_blocking=pin_mem),
+                domain_id=batch["domain_id"].to(device, non_blocking=pin_mem),
             )
             probs = fusion.calibrated_malignancy_prob(out["logits_mal"]).cpu().numpy()
             z_np = out["z_joint"].cpu().numpy().astype(np.float32)
@@ -125,6 +152,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--checkpoint", type=Path, default=None)
     parser.add_argument("--output-parquet", type=Path, default=None)
     parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--num-workers", type=int, default=None)
     args = parser.parse_args(argv)
 
     master_path = args.master_parquet
@@ -142,6 +170,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         output_parquet=out_path,
         batch_size=args.batch_size,
         feature_cache_path=cache_path,
+        num_workers=args.num_workers,
     )
     print(f"Exported predictions parquet -> {written}")
     return 0
