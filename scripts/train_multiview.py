@@ -381,6 +381,7 @@ def train_multiview(
     feature_cache_path: Optional[Path] = None,
     lora_lr: float = 1e-4,
     num_workers: Optional[int] = None,
+    grad_accum_steps: int = 1,
 ) -> Path:
     if torch.cuda.is_available():
         device = torch.device("cuda")
@@ -462,9 +463,11 @@ def train_multiview(
     all_trainable_params = head_params + lora_params
     optimizer = torch.optim.AdamW(param_groups, lr=lr, weight_decay=1e-2)
 
-    steps_per_epoch = max(len(train_loader), 1)
-    total_steps = max(epochs * steps_per_epoch, 1)
-    warmup_steps = min(steps_per_epoch, total_steps)
+    grad_accum = max(1, int(grad_accum_steps))
+    num_batches = max(len(train_loader), 1)
+    opt_steps_per_epoch = max(math.ceil(num_batches / grad_accum), 1)
+    total_steps = max(epochs * opt_steps_per_epoch, 1)
+    warmup_steps = min(opt_steps_per_epoch, total_steps)
 
     def _lr_lambda(step_idx: int) -> float:
         if warmup_steps > 1 and step_idx < warmup_steps:
@@ -488,8 +491,8 @@ def train_multiview(
             backbone.eval()
 
         total_loss = 0.0
-        for batch in train_loader:
-            optimizer.zero_grad(set_to_none=True)
+        optimizer.zero_grad(set_to_none=True)
+        for step_i, batch in enumerate(train_loader, start=1):
             mod_mask = batch["modality_mask"].to(device, non_blocking=pin_mem)
             if use_cached_features:
                 derm_cls = batch["derm_cls"].to(device, non_blocking=pin_mem)
@@ -517,18 +520,24 @@ def train_multiview(
                 device=device,
                 non_blocking=pin_mem,
             )
+            scaled_loss = loss / float(grad_accum)
             if scaler.is_enabled():
-                scaler.scale(loss).backward()
-                scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(all_trainable_params, max_norm=1.0)
-                scaler.step(optimizer)
-                scaler.update()
+                scaler.scale(scaled_loss).backward()
             else:
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(all_trainable_params, max_norm=1.0)
-                optimizer.step()
-            scheduler.step()
+                scaled_loss.backward()
             total_loss += float(loss.item())
+
+            if (step_i % grad_accum == 0) or (step_i == num_batches):
+                if scaler.is_enabled():
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(all_trainable_params, max_norm=1.0)
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    torch.nn.utils.clip_grad_norm_(all_trainable_params, max_norm=1.0)
+                    optimizer.step()
+                optimizer.zero_grad(set_to_none=True)
+                scheduler.step()
 
         # Validation pass for best-checkpoint selection
         fusion.eval()
@@ -579,7 +588,7 @@ def train_multiview(
             val_metric = float("nan")
             score = -val_loss_sum / max(len(val_loader), 1)
 
-        avg_train_loss = total_loss / steps_per_epoch
+        avg_train_loss = total_loss / num_batches
         msg = f"Epoch {epoch}/{epochs} train_loss={avg_train_loss:.4f} val_auroc={val_metric:.4f}"
         print(msg, flush=True)
         logger.info(msg)
@@ -698,6 +707,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--enable-lora", "--lora-unfreeze", dest="enable_lora", action="store_true")
     parser.add_argument("--lora-r", type=int, default=8)
     parser.add_argument("--num-workers", type=int, default=None)
+    parser.add_argument("--grad-accum-steps", type=int, default=1)
     args = parser.parse_args(argv)
 
     ckpt = train_multiview(
@@ -712,6 +722,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         feature_cache_path=Path(f"data/processed/features_{args.backbone.value}.pt"),
         lora_lr=args.lora_lr,
         num_workers=args.num_workers,
+        grad_accum_steps=args.grad_accum_steps,
     )
     print(f"Saved adapter checkpoint: {ckpt}")
     return 0
