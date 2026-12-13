@@ -425,3 +425,164 @@ def test_export_predictions_pipeline_glue(tmp_path: Path):
     metrics = compute_tripod_metrics(pred_df, backbone_id=BackboneId.DINOV2_VITB14, n_bootstrap=10)
     assert metrics["n_eval"] == 2
 
+
+def test_gemini_vlm_thinking_part_filter_and_429_retry_info(monkeypatch: pytest.MonkeyPatch) -> None:
+    import requests
+    from scripts import precompute_study_cache as psc
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    sleeps: list[float] = []
+    monkeypatch.setattr(psc.time, "sleep", lambda sec: sleeps.append(float(sec)))
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: dict) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self) -> dict:
+            return self._payload
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise requests.HTTPError(f"HTTP {self.status_code}")
+
+    calls: list[str] = []
+
+    def _fake_post(url: str, json: dict, timeout: int) -> _FakeResp:
+        calls.append(url)
+        if len(calls) == 1:
+            return _FakeResp(
+                429,
+                {
+                    "error": {
+                        "code": 429,
+                        "message": "Rate limit exceeded",
+                        "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "12s"}],
+                    }
+                },
+            )
+        return _FakeResp(
+            200,
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"thought": True, "text": "Considering differential diagnosis..."},
+                                {
+                                    "text": '{"top_diagnosis": "Melanoma", "confidence_pct": 88.5, "biopsy_recommended": true, "rationale": "Asymmetric variegated lesion suspicious for melanoma."}'
+                                },
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(psc.requests, "post", _fake_post)
+
+    res = psc._call_frontier_vlm(
+        case={
+            "age": 52,
+            "sex": "female",
+            "anatomical_site": "torso",
+            "modality": "clinical",
+            "clin_image_base64": "data:image/jpeg;base64,AAAA",
+        },
+        provider="gemini",
+        gemini_model="gemini-3.8-flash",
+    )
+    assert len(calls) == 2
+    assert "gemini-3.8-flash:generateContent" in calls[0]
+    assert sleeps == [14.0]
+    assert res.provider == "gemini"
+    assert res.model_name == "gemini-3.8-flash"
+    assert res.top_diagnosis == "Melanoma"
+    assert res.confidence_pct == 88.5
+    assert res.biopsy_recommended is True
+
+
+def test_precompute_study_cache_vlm_only_resumes_and_preserves_arm4(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import precompute_study_cache as psc
+
+    cache_dir = tmp_path / "study_cache"
+    cases = [
+        {
+            "case_id": f"CASE_{i:03d}",
+            "lesion_uid": f"milk::R{i}",
+            "modality": Modality.CLINICAL.value,
+            "anatomical_site": AnatomicalSite.TORSO.value,
+            "anatomical_domain": AnatomicalDomain.NON_ACRAL_CUTANEOUS.value,
+            "fst_stratum": FSTStratum.FST_I_III.value,
+            "malignancy_binary": int(i % 2),
+            "p_mal": 0.72 if i % 2 else 0.14,
+            "age": 48,
+            "sex": "male",
+            "clin_image_base64": "data:image/jpeg;base64,BBBB",
+        }
+        for i in range(3)
+    ]
+    psc.precompute_study_cache(cases=cases, cache_dir=cache_dir, vlm_provider="mock")
+    arm4_before = (cache_dir / "CASE_001" / "ARM4_FULL_SYSTEM.json").read_text(encoding="utf-8")
+
+    # Pre-populate CASE_000 with a real Gemini payload so vlm_only skips it cleanly
+    cached_arm2 = Arm2FrontierVLMPayload(
+        provider="gemini",
+        model_name="gemini-3.8-flash",
+        top_diagnosis="Cached nevus",
+        confidence_pct=22.0,
+        biopsy_recommended=False,
+        rationale="Already queried from Gemini earlier and saved.",
+    )
+    (cache_dir / "CASE_000" / "ARM2_FRONTIER_VLM.json").write_text(
+        cached_arm2.model_dump_json(indent=2), encoding="utf-8"
+    )
+
+    queried_ids: list[str] = []
+
+    def _fake_vlm(case: dict, provider: str, gemini_model: str | None = None) -> Arm2FrontierVLMPayload:
+        queried_ids.append(str(case["case_id"]))
+        return Arm2FrontierVLMPayload(
+            provider="gemini",
+            model_name=gemini_model or "gemini-3.8-flash",
+            top_diagnosis="Fresh carcinoma",
+            confidence_pct=81.0,
+            biopsy_recommended=True,
+            rationale="Fresh Gemini VLM clinical evaluation saved incrementally.",
+        )
+
+    monkeypatch.setattr(psc, "_call_frontier_vlm", _fake_vlm)
+    psc.precompute_study_cache(
+        cases=cases,
+        cache_dir=cache_dir,
+        vlm_provider="gemini",
+        vlm_only=True,
+        min_interval_sec=0.0,
+        gemini_model="gemini-3.8-flash",
+    )
+
+    assert queried_ids == ["CASE_001", "CASE_002"]
+    assert json.loads((cache_dir / "CASE_000" / "ARM2_FRONTIER_VLM.json").read_text())["top_diagnosis"] == "Cached nevus"
+    assert json.loads((cache_dir / "CASE_001" / "ARM2_FRONTIER_VLM.json").read_text())["provider"] == "gemini"
+    assert (cache_dir / "CASE_001" / "ARM4_FULL_SYSTEM.json").read_text(encoding="utf-8") == arm4_before
+
+    # Switching --gemini-model must not reuse stale responses from a different Gemini model
+    queried_ids.clear()
+    psc.precompute_study_cache(
+        cases=cases,
+        cache_dir=cache_dir,
+        vlm_provider="gemini",
+        vlm_only=True,
+        min_interval_sec=0.0,
+        gemini_model="gemini-3.5-flash",
+    )
+    assert queried_ids == ["CASE_000", "CASE_001", "CASE_002"]
+    assert (
+        json.loads((cache_dir / "CASE_000" / "ARM2_FRONTIER_VLM.json").read_text())["model_name"]
+        == "gemini-3.5-flash"
+    )
+    assert (cache_dir / "CASE_001" / "ARM4_FULL_SYSTEM.json").read_text(encoding="utf-8") == arm4_before
+
