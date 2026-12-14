@@ -292,3 +292,17 @@ def test_dual_view_fusion_net_masked_pooling_modality_dropout_and_temperature():
     p_mal = net.calibrated_malignancy_prob(out["logits_mal"])
     assert p_mal.shape == (batch_size,)
     assert ((p_mal >= 0.0) & (p_mal <= 1.0)).all()
+
+    # Missing-metadata tokens (age=NaN, sex=unknown, site=other_cutaneous) must be masked without NaNs
+    net.eval()
+    out_missing = net(
+        derm_cls=None,
+        clin_cls=clin_cls[:2],
+        modality_mask=torch.tensor([[0.0, 1.0], [0.0, 1.0]], dtype=torch.float32),
+        age_norm=torch.tensor([float("nan"), float("nan")], dtype=torch.float32),
+        sex_id=torch.tensor([0, 0], dtype=torch.long),
+        site_id=torch.tensor([0, 0], dtype=torch.long),
+        domain_id=torch.tensor([0, 0], dtype=torch.long),
+    )
+    assert torch.isfinite(out_missing["z_joint"]).all()
+    assert torch.isfinite(out_missing["logits_mal"]).all()

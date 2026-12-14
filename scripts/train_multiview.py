@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import logging
 import math
@@ -202,12 +203,26 @@ def _prep_image_fast(path_str: str, preprocess_fn) -> torch.Tensor:
         return preprocess_fn(rgb)
 
 
+def compute_lora_fingerprint(lora_sd: Optional[dict[str, torch.Tensor]]) -> str:
+    """Compute a deterministic fingerprint for a LoRA state dict (or 'frozen')."""
+    if not lora_sd:
+        return "frozen"
+    h = hashlib.sha256()
+    for key in sorted(lora_sd):
+        h.update(key.encode("utf-8"))
+        tensor = lora_sd[key].detach().cpu().contiguous()
+        h.update(str(tuple(tensor.shape)).encode("utf-8"))
+        h.update(tensor.numpy().tobytes())
+    return h.hexdigest()[:16]
+
+
 def extract_or_load_frozen_features(
     df: pd.DataFrame,
     backbone: BackboneAdapter,
     device: torch.device,
     cache_path: Optional[Path] = None,
     batch_size: int = 64,
+    lora_fingerprint: str = "frozen",
 ) -> dict[str, Any]:
     """Encode active image views once under frozen backbone and optionally cache by lesion_uid."""
     req_uids = df["lesion_uid"].astype(str).tolist()
@@ -215,11 +230,12 @@ def extract_or_load_frozen_features(
         cached = torch.load(cache_path, map_location="cpu", weights_only=False)
         if (
             cached.get("backbone_id") == backbone.backbone_id.value
+            and cached.get("lora_fingerprint", "frozen") == lora_fingerprint
             and isinstance(cached.get("lesion_uids"), list)
         ):
             cached_set = set(str(u) for u in cached["lesion_uids"])
             if all(u in cached_set for u in req_uids):
-                logger.info("Reusing cached frozen features from %s", cache_path)
+                logger.info("Reusing cached features (%s) from %s", lora_fingerprint, cache_path)
                 return cached
 
     n = len(df)
@@ -257,6 +273,7 @@ def extract_or_load_frozen_features(
 
     payload: dict[str, Any] = {
         "backbone_id": backbone.backbone_id.value,
+        "lora_fingerprint": lora_fingerprint,
         "lesion_uids": req_uids,
         "derm_cls": derm_cls_all,
         "clin_cls": clin_cls_all,
@@ -382,6 +399,7 @@ def train_multiview(
     lora_lr: float = 1e-4,
     num_workers: Optional[int] = None,
     grad_accum_steps: int = 1,
+    init_lora_from: Optional[Path] = None,
 ) -> Path:
     if torch.cuda.is_available():
         device = torch.device("cuda")
@@ -397,6 +415,27 @@ def train_multiview(
         raise ValueError("master_index.parquet must contain non-empty 'train' and 'val' splits.")
 
     backbone = BackboneAdapter(backbone_id=backbone_id, pretrained=pretrained_backbone, device=device)
+    init_ckpt: Optional[dict[str, Any]] = None
+    preserved_lora_sd: Optional[dict[str, torch.Tensor]] = None
+    lora_fp = "frozen"
+    if init_lora_from is not None and init_lora_from.exists() and not enable_lora:
+        init_ckpt = torch.load(init_lora_from, map_location=device, weights_only=False)
+        if init_ckpt.get("backbone_lora_state_dict"):
+            preserved_lora_sd = {
+                k: v.detach().cpu().clone()
+                for k, v in init_ckpt["backbone_lora_state_dict"].items()
+            }
+            backbone.load_lora_state_dict(
+                init_ckpt["backbone_lora_state_dict"],
+                lora_r=int(init_ckpt.get("lora_r", lora_r)),
+                lora_alpha=int(init_ckpt.get("lora_alpha", int(init_ckpt.get("lora_r", lora_r)) * 2)),
+                target_modules=list(init_ckpt["lora_target_modules"])
+                if init_ckpt.get("lora_target_modules")
+                else None,
+            )
+            lora_fp = compute_lora_fingerprint(preserved_lora_sd)
+            backbone.eval()
+
     for param in backbone.parameters():
         param.requires_grad = False
     if enable_lora:
@@ -405,6 +444,13 @@ def train_multiview(
     fusion = DualViewFusionNet(backbone_dim=backbone.embed_dim).to(device)
     qc_mlp = QCArtifactMLP(embed_dim=backbone.embed_dim).to(device)
     concepts = ConceptRouter(embed_dim=backbone.embed_dim).to(device)
+    if init_ckpt is not None:
+        if "fusion_state_dict" in init_ckpt:
+            fusion.load_state_dict(init_ckpt["fusion_state_dict"], strict=True)
+        if "qc_mlp_state_dict" in init_ckpt:
+            qc_mlp.load_state_dict(init_ckpt["qc_mlp_state_dict"], strict=True)
+        if "concepts_state_dict" in init_ckpt:
+            concepts.load_state_dict(init_ckpt["concepts_state_dict"], strict=True)
 
     resolved_workers = (4 if device.type == "cuda" else 0) if num_workers is None else int(num_workers)
     pin_mem = device.type == "cuda"
@@ -424,6 +470,7 @@ def train_multiview(
             device=device,
             cache_path=feature_cache_path,
             batch_size=max(batch_size, 64),
+            lora_fingerprint=lora_fp,
         )
         train_loader = DataLoader(
             CachedFeatureDataset(train_df, features),
@@ -675,13 +722,14 @@ def train_multiview(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     ckpt_path = output_dir / f"v2_{backbone_id.value}.pt"
+    has_saved_lora = bool(enable_lora or preserved_lora_sd)
     # Save ONLY custom fusion/QC/concept/LoRA weights (never redistribute CC BY-NC-ND 4.0 base weights)
     payload: dict[str, Any] = {
         "backbone_id": backbone_id.value,
         "backbone_dim": backbone.embed_dim,
         "temperature": t_star,
         "ruler_head_trained": ruler_trained,
-        "lora_enabled": bool(enable_lora),
+        "lora_enabled": has_saved_lora,
         "lora_r": int(backbone.lora_r),
         "lora_alpha": int(backbone.lora_alpha),
         "lora_target_modules": list(backbone.lora_target_modules),
@@ -691,6 +739,8 @@ def train_multiview(
     }
     if enable_lora:
         payload["backbone_lora_state_dict"] = backbone.extract_lora_state_dict()
+    elif preserved_lora_sd:
+        payload["backbone_lora_state_dict"] = preserved_lora_sd
     torch.save(payload, ckpt_path)
     return ckpt_path
 
@@ -706,9 +756,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--lora-lr", type=float, default=1e-4)
     parser.add_argument("--enable-lora", "--lora-unfreeze", dest="enable_lora", action="store_true")
     parser.add_argument("--lora-r", type=int, default=8)
+    parser.add_argument("--init-lora-from", type=Path, default=None)
     parser.add_argument("--num-workers", type=int, default=None)
     parser.add_argument("--grad-accum-steps", type=int, default=1)
     args = parser.parse_args(argv)
+
+    default_cache = (
+        Path(f"data/processed/features_lora_{args.backbone.value}.pt")
+        if (args.init_lora_from is not None and not args.enable_lora)
+        else Path(f"data/processed/features_{args.backbone.value}.pt")
+    )
 
     ckpt = train_multiview(
         master_parquet=args.master_parquet,
@@ -719,10 +776,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         lr=args.lr,
         enable_lora=args.enable_lora,
         lora_r=args.lora_r,
-        feature_cache_path=Path(f"data/processed/features_{args.backbone.value}.pt"),
+        feature_cache_path=default_cache,
         lora_lr=args.lora_lr,
         num_workers=args.num_workers,
         grad_accum_steps=args.grad_accum_steps,
+        init_lora_from=args.init_lora_from,
     )
     print(f"Saved adapter checkpoint: {ckpt}")
     return 0

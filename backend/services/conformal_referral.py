@@ -19,14 +19,15 @@ from backend.core.schemas import (
 
 
 def _finite_sample_quantile(scores: np.ndarray, alpha: float) -> tuple[float, bool]:
-    """Exact finite-sample conformal quantile with safe small-sample floor at 1.0."""
+    """Exact finite-sample conformal order statistic S_(k), k = ceil((n + 1) * (1 - alpha))."""
     n = int(len(scores))
     if n == 0:
         return 1.0, True
-    level = math.ceil((n + 1) * (1.0 - alpha)) / n
-    if level > 1.0:
+    k = int(math.ceil((n + 1) * (1.0 - alpha)))
+    if k > n:
         return 1.0, True
-    q_hat = float(np.quantile(scores, level, method="higher"))
+    sorted_scores = np.sort(np.asarray(scores, dtype=np.float64))
+    q_hat = float(sorted_scores[max(k - 1, 0)])
     return min(max(q_hat, 0.0), 1.0), False
 
 

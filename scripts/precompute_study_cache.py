@@ -180,7 +180,24 @@ def _parse_gemini_retry_info(resp: requests.Response) -> tuple[Optional[float], 
         m = re.search(r"retry in\s+(\d+(?:\.\d+)?)s", msg, flags=re.IGNORECASE)
         if m:
             delay_sec = float(m.group(1))
+    if (delay_sec is not None and delay_sec > 300.0) or (
+        "free_tier_requests" in msg and "limit: 20" in msg
+    ):
+        is_daily = True
     return delay_sec, is_daily
+
+
+_ACTIVE_GEMINI_KEY_IDX = 0
+
+
+def _get_gemini_api_keys() -> list[str]:
+    """Return deduplicated non-empty Gemini API keys (primary + optional fallback)."""
+    keys: list[str] = []
+    for env_name in ("GEMINI_API_KEY", "GEMINI_API_KEY_FALLBACK"):
+        val = (os.environ.get(env_name) or "").strip()
+        if val and val not in keys:
+            keys.append(val)
+    return keys
 
 
 def _call_frontier_vlm(
@@ -188,6 +205,7 @@ def _call_frontier_vlm(
     provider: Literal["gemini", "openai", "mock"],
     gemini_model: Optional[str] = None,
 ) -> Arm2FrontierVLMPayload:
+    global _ACTIVE_GEMINI_KEY_IDX
     if provider == "mock":
         mal = int(case.get("malignancy_binary", 0))
         return Arm2FrontierVLMPayload(
@@ -205,9 +223,11 @@ def _call_frontier_vlm(
         "Provide top_diagnosis, confidence_pct (0-100), biopsy_recommended (bool), and rationale."
     )
     if provider == "gemini":
-        api_key = os.environ.get("GEMINI_API_KEY")
-        if not api_key:
+        api_keys = _get_gemini_api_keys()
+        if not api_keys:
             raise RuntimeError("GEMINI_API_KEY is required when --vlm-provider=gemini.")
+        if _ACTIVE_GEMINI_KEY_IDX >= len(api_keys):
+            _ACTIVE_GEMINI_KEY_IDX = 0
         model_name = gemini_model or os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
         parts: list[dict[str, Any]] = [{"text": f"{FRONTIER_VLM_SYSTEM_PROMPT}\n{prompt}"}]
         for b64_key in ("derm_image_base64", "clin_image_base64"):
@@ -216,85 +236,104 @@ def _call_frontier_vlm(
                 header, b64_body = val.split(",", 1)
                 mime = header.split(";")[0].split(":", 1)[-1]
                 parts.append({"inline_data": {"mime_type": mime, "data": b64_body}})
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model_name}:generateContent?key={api_key}"
-        )
-        gen_cfg: dict[str, Any] = {
-            "responseMimeType": "application/json",
-            "responseSchema": {
-                "type": "OBJECT",
-                "properties": {
-                    "top_diagnosis": {"type": "STRING"},
-                    "confidence_pct": {"type": "NUMBER"},
-                    "biopsy_recommended": {"type": "BOOLEAN"},
-                    "rationale": {"type": "STRING"},
+
+        while _ACTIVE_GEMINI_KEY_IDX < len(api_keys):
+            api_key = api_keys[_ACTIVE_GEMINI_KEY_IDX]
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model_name}:generateContent?key={api_key}"
+            )
+            gen_cfg: dict[str, Any] = {
+                "responseMimeType": "application/json",
+                "responseSchema": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "top_diagnosis": {"type": "STRING"},
+                        "confidence_pct": {"type": "NUMBER"},
+                        "biopsy_recommended": {"type": "BOOLEAN"},
+                        "rationale": {"type": "STRING"},
+                    },
+                    "required": ["top_diagnosis", "confidence_pct", "biopsy_recommended", "rationale"],
                 },
-                "required": ["top_diagnosis", "confidence_pct", "biopsy_recommended", "rationale"],
-            },
-            "temperature": 0.0,
-            "thinkingConfig": {"thinkingBudget": 512},
-        }
-        saw_daily_429 = False
-        last_exc: Optional[Exception] = None
-        for attempt in range(1, 9):
-            try:
-                resp = _post_gemini_json(
-                    url,
-                    {"contents": [{"parts": parts}], "generationConfig": gen_cfg},
-                    timeout=90,
-                )
-                if resp.status_code == 400 and "thinkingConfig" in gen_cfg:
-                    err_text = str(getattr(resp, "text", ""))
-                    if "thinking" in err_text.lower() or "unknown name" in err_text.lower():
-                        gen_cfg.pop("thinkingConfig", None)
+                "temperature": 0.0,
+                "thinkingConfig": {"thinkingBudget": 512},
+            }
+            saw_daily_429 = False
+            rotated_key = False
+            last_exc: Optional[Exception] = None
+            for attempt in range(1, 9):
+                try:
+                    resp = _post_gemini_json(
+                        url,
+                        {"contents": [{"parts": parts}], "generationConfig": gen_cfg},
+                        timeout=150,
+                    )
+                    if resp.status_code == 400 and "thinkingConfig" in gen_cfg:
+                        err_text = str(getattr(resp, "text", ""))
+                        if "thinking" in err_text.lower() or "unknown name" in err_text.lower():
+                            gen_cfg.pop("thinkingConfig", None)
+                            continue
+                    if resp.status_code == 429:
+                        retry_sec, is_daily = _parse_gemini_retry_info(resp)
+                        if is_daily and (retry_sec is None or retry_sec > 300.0):
+                            if saw_daily_429:
+                                if _ACTIVE_GEMINI_KEY_IDX + 1 < len(api_keys):
+                                    _ACTIVE_GEMINI_KEY_IDX += 1
+                                    print(
+                                        f"Switched to fallback Gemini API key (#{_ACTIVE_GEMINI_KEY_IDX + 1})",
+                                        flush=True,
+                                    )
+                                    rotated_key = True
+                                    break
+                                raise DailyQuotaExhaustedError(
+                                    f"Gemini free-tier daily quota exhausted on {model_name}: "
+                                    f"{getattr(resp, 'text', '')[:300]}"
+                                )
+                            saw_daily_429 = True
+                            time.sleep(15.0)
+                            continue
+                        wait_s = (
+                            min(retry_sec + 2.0, 90.0)
+                            if retry_sec is not None
+                            else min(15.0 * (2 ** (attempt - 1)), 75.0)
+                        )
+                        time.sleep(wait_s)
                         continue
-                if resp.status_code == 429:
-                    retry_sec, is_daily = _parse_gemini_retry_info(resp)
-                    if is_daily and (retry_sec is None or retry_sec > 600.0):
-                        if saw_daily_429:
-                            raise DailyQuotaExhaustedError(
-                                f"Gemini free-tier daily quota exhausted on {model_name}: "
-                                f"{getattr(resp, 'text', '')[:300]}"
-                            )
-                        saw_daily_429 = True
-                        time.sleep(15.0)
+                    if resp.status_code in {500, 502, 503, 504}:
+                        time.sleep(min(15.0 * (2 ** (attempt - 1)), 75.0))
                         continue
-                    wait_s = (retry_sec + 2.0) if retry_sec is not None else min(15.0 * attempt, 75.0)
-                    time.sleep(wait_s)
-                    continue
-                if resp.status_code in {500, 502, 503, 504}:
-                    time.sleep(min(10.0 * attempt, 45.0))
-                    continue
-                resp.raise_for_status()
-                cand_parts = resp.json()["candidates"][0]["content"]["parts"]
-                non_thought = [p["text"] for p in cand_parts if not p.get("thought") and "text" in p]
-                all_texts = [p["text"] for p in cand_parts if "text" in p]
-                raw_text = non_thought[-1] if non_thought else all_texts[-1]
-                parsed = json.loads(raw_text)
-                conf = max(0.0, min(100.0, float(parsed["confidence_pct"])))
-                rationale = str(parsed["rationale"]).strip()
-                if len(rationale) < 10:
-                    rationale = f"{rationale} (clinical visual assessment)"
-                return Arm2FrontierVLMPayload(
-                    provider="gemini",
-                    model_name=model_name,
-                    top_diagnosis=str(parsed["top_diagnosis"]).strip() or "Indeterminate lesion",
-                    confidence_pct=conf,
-                    biopsy_recommended=bool(parsed["biopsy_recommended"]),
-                    rationale=rationale,
-                )
-            except DailyQuotaExhaustedError:
-                raise
-            except (requests.Timeout, requests.ConnectionError, json.JSONDecodeError, KeyError, IndexError) as exc:
-                last_exc = exc
-                if attempt < 8:
-                    time.sleep(min(10.0 * attempt, 45.0))
-                    continue
-                raise
-        if last_exc is not None:
-            raise last_exc
-        raise RuntimeError(f"Gemini API call failed after retries on {model_name}.")
+                    resp.raise_for_status()
+                    cand_parts = resp.json()["candidates"][0]["content"]["parts"]
+                    non_thought = [p["text"] for p in cand_parts if not p.get("thought") and "text" in p]
+                    all_texts = [p["text"] for p in cand_parts if "text" in p]
+                    raw_text = non_thought[-1] if non_thought else all_texts[-1]
+                    parsed = json.loads(raw_text)
+                    conf = max(0.0, min(100.0, float(parsed["confidence_pct"])))
+                    rationale = str(parsed["rationale"]).strip()
+                    if len(rationale) < 10:
+                        rationale = f"{rationale} (clinical visual assessment)"
+                    return Arm2FrontierVLMPayload(
+                        provider="gemini",
+                        model_name=model_name,
+                        top_diagnosis=str(parsed["top_diagnosis"]).strip() or "Indeterminate lesion",
+                        confidence_pct=conf,
+                        biopsy_recommended=bool(parsed["biopsy_recommended"]),
+                        rationale=rationale,
+                    )
+                except DailyQuotaExhaustedError:
+                    raise
+                except (requests.Timeout, requests.ConnectionError, json.JSONDecodeError, KeyError, IndexError) as exc:
+                    last_exc = exc
+                    if attempt < 8:
+                        time.sleep(min(15.0 * (2 ** (attempt - 1)), 75.0))
+                        continue
+                    raise
+            if rotated_key:
+                continue
+            if last_exc is not None:
+                raise last_exc
+            raise RuntimeError(f"Gemini API call failed after retries on {model_name}.")
+        raise RuntimeError(f"Exhausted all Gemini API keys on {model_name}.")
 
     api_key = os.environ.get("OPENAI_API_KEY")
     if not api_key:
@@ -329,29 +368,35 @@ def _call_frontier_vlm(
     )
 
 
-def _stratified_sample(df: pd.DataFrame, pool_size: int, seed: int = 42) -> pd.DataFrame:
-    if len(df) <= pool_size:
+def _proportional_sample(
+    df: pd.DataFrame,
+    n_samples: int,
+    strata_cols: list[str],
+    seed: int = 42,
+) -> pd.DataFrame:
+    if n_samples <= 0 or df.empty:
+        return df.iloc[0:0].copy()
+    if len(df) <= n_samples:
         return df.sample(frac=1.0, random_state=seed)
-    strata_cols = [c for c in ("modality", "anatomical_domain", "malignancy_binary") if c in df.columns]
-    if not strata_cols:
-        return df.sample(n=pool_size, random_state=seed)
+    valid_cols = [c for c in strata_cols if c in df.columns]
+    if not valid_cols:
+        return df.sample(n=n_samples, random_state=seed)
 
     grouped = {
         key: grp.sample(frac=1.0, random_state=seed)
-        for key, grp in df.groupby(strata_cols, sort=True)
+        for key, grp in df.groupby(valid_cols, sort=True)
     }
     total = len(df)
     alloc: dict[Any, int] = {}
     for key, grp in grouped.items():
-        alloc[key] = max(1, int(round(pool_size * len(grp) / total)))
+        alloc[key] = max(1, int(round(n_samples * len(grp) / total)))
 
-    # Adjust allocation sum smoothly toward pool_size
-    while sum(alloc.values()) > pool_size:
+    while sum(alloc.values()) > n_samples:
         largest = max(alloc, key=lambda k: alloc[k])
         if alloc[largest] <= 1:
             break
         alloc[largest] -= 1
-    while sum(alloc.values()) < pool_size:
+    while sum(alloc.values()) < n_samples:
         growable = [k for k in grouped if alloc[k] < len(grouped[k])]
         if not growable:
             break
@@ -359,7 +404,69 @@ def _stratified_sample(df: pd.DataFrame, pool_size: int, seed: int = 42) -> pd.D
         alloc[best] += 1
 
     parts = [grouped[k].head(min(alloc[k], len(grouped[k]))) for k in sorted(grouped)]
-    return pd.concat(parts, ignore_index=True).sample(frac=1.0, random_state=seed).head(pool_size)
+    return pd.concat(parts, ignore_index=True).sample(frac=1.0, random_state=seed).head(n_samples)
+
+
+def _sample_balanced_class_quota(
+    grp_df: pd.DataFrame,
+    n_mal: int,
+    n_ben: int,
+    strata_cols: list[str],
+    seed: int = 42,
+) -> pd.DataFrame:
+    mal = _proportional_sample(grp_df[grp_df["malignancy_binary"] == 1], n_mal, strata_cols, seed=seed)
+    ben = _proportional_sample(grp_df[grp_df["malignancy_binary"] == 0], n_ben, strata_cols, seed=seed + 1)
+    return pd.concat([mal, ben], ignore_index=True)
+
+
+def _stratified_sample(df: pd.DataFrame, pool_size: int, seed: int = 42) -> pd.DataFrame:
+    work = df.copy()
+    if "fst_stratum" not in work.columns:
+        if "fst_clinician" in work.columns:
+            work["fst_stratum"] = [
+                derive_fst_stratum(int(v) if pd.notna(v) else None).value
+                for v in work["fst_clinician"]
+            ]
+        else:
+            work["fst_stratum"] = FSTStratum.UNKNOWN_FST.value
+
+    if pool_size == 120 and {"anatomical_domain", "malignancy_binary"}.issubset(work.columns):
+        fst46_df = work[
+            (work["anatomical_domain"] == AnatomicalDomain.NON_ACRAL_CUTANEOUS.value)
+            & (work["fst_stratum"] == FSTStratum.FST_IV_VI.value)
+        ]
+        acral_df = work[work["anatomical_domain"] == AnatomicalDomain.ACRAL_GLABROUS.value]
+        rem_df = work[
+            (work["anatomical_domain"] == AnatomicalDomain.NON_ACRAL_CUTANEOUS.value)
+            & (work["fst_stratum"] != FSTStratum.FST_IV_VI.value)
+        ]
+        has_equity_counts = (
+            int((fst46_df["malignancy_binary"] == 1).sum()) >= 15
+            and int((fst46_df["malignancy_binary"] == 0).sum()) >= 15
+            and int((acral_df["malignancy_binary"] == 1).sum()) >= 12
+            and int((acral_df["malignancy_binary"] == 0).sum()) >= 12
+            and int((rem_df["malignancy_binary"] == 1).sum()) >= 33
+            and int((rem_df["malignancy_binary"] == 0).sum()) >= 33
+        )
+        if has_equity_counts:
+            p_fst46 = _sample_balanced_class_quota(
+                fst46_df, 15, 15, ["source_dataset", "modality"], seed=seed
+            )
+            p_acral = _sample_balanced_class_quota(
+                acral_df, 12, 12, ["source_dataset", "modality"], seed=seed + 10
+            )
+            p_rem = _sample_balanced_class_quota(
+                rem_df, 33, 33, ["modality", "fst_stratum"], seed=seed + 20
+            )
+            combined = pd.concat([p_fst46, p_acral, p_rem], ignore_index=True)
+            return combined.sample(frac=1.0, random_state=seed).reset_index(drop=True)
+
+    return _proportional_sample(
+        work,
+        n_samples=pool_size,
+        strata_cols=["modality", "anatomical_domain", "fst_stratum", "malignancy_binary"],
+        seed=seed,
+    )
 
 
 def precompute_study_cache(
@@ -373,6 +480,8 @@ def precompute_study_cache(
     force_vlm: bool = False,
     min_interval_sec: float = 4.5,
     gemini_model: Optional[str] = None,
+    arm2_filename: str = f"{StudyArm.ARM2_FRONTIER_VLM.value}.json",
+    reuse_lesion_cache_dir: Optional[Path] = None,
 ) -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
     cal = calibrator or MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15)
@@ -385,6 +494,27 @@ def precompute_study_cache(
     last_live_call_at = 0.0
     total_cases = len(cases)
     target_gemini_model = gemini_model or os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
+
+    uid_arm2_cache: dict[str, Arm2FrontierVLMPayload] = {}
+    if not force_vlm and vlm_provider != "mock" and reuse_lesion_cache_dir is not None:
+        old_pool_path = reuse_lesion_cache_dir / "master_pool.json"
+        if old_pool_path.exists():
+            try:
+                old_pool = json.loads(old_pool_path.read_text(encoding="utf-8"))
+                for old_entry in old_pool:
+                    old_cid = str(old_entry.get("case_id", ""))
+                    old_uid = str(old_entry.get("lesion_uid", ""))
+                    old_arm2 = reuse_lesion_cache_dir / old_cid / f"{StudyArm.ARM2_FRONTIER_VLM.value}.json"
+                    if old_uid and old_arm2.exists():
+                        parsed_old = Arm2FrontierVLMPayload.model_validate_json(
+                            old_arm2.read_text(encoding="utf-8")
+                        )
+                        if parsed_old.provider == vlm_provider and (
+                            vlm_provider != "gemini" or parsed_old.model_name == target_gemini_model
+                        ):
+                            uid_arm2_cache[old_uid] = parsed_old
+            except Exception:
+                uid_arm2_cache = {}
 
     for idx, raw in enumerate(cases):
         case_id = str(raw.get("case_id") or f"CASE_{idx:03d}")
@@ -417,7 +547,7 @@ def precompute_study_cache(
 
         case_dir = cache_dir / case_id
         case_dir.mkdir(parents=True, exist_ok=True)
-        arm2_path = case_dir / f"{StudyArm.ARM2_FRONTIER_VLM.value}.json"
+        arm2_path = case_dir / arm2_filename
 
         reused_arm2 = False
         if not force_vlm and vlm_provider != "mock" and arm2_path.exists():
@@ -435,6 +565,16 @@ def precompute_study_cache(
                     )
             except Exception:
                 reused_arm2 = False
+
+        if not reused_arm2 and not force_vlm and str(raw["lesion_uid"]) in uid_arm2_cache:
+            matched = uid_arm2_cache[str(raw["lesion_uid"])]
+            arm2_path.write_text(matched.model_dump_json(indent=2), encoding="utf-8")
+            reused_arm2 = True
+            print(
+                f"[{idx + 1}/{total_cases}] {case_id} ({raw['lesion_uid']}) -> reused by lesion_uid "
+                f"({matched.model_name}: {matched.top_diagnosis})",
+                flush=True,
+            )
 
         if not reused_arm2:
             if vlm_provider != "mock" and min_interval_sec > 0.0 and last_live_call_at > 0.0:
@@ -628,6 +768,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     parser.add_argument("--force-vlm", action="store_true", help="Re-query VLM even if already cached.")
     parser.add_argument("--min-interval-sec", type=float, default=4.5)
+    parser.add_argument(
+        "--arm2-filename",
+        type=str,
+        default=f"{StudyArm.ARM2_FRONTIER_VLM.value}.json",
+        help="Target Arm-2 filename inside each CASE_* folder.",
+    )
+    parser.add_argument(
+        "--reuse-lesion-cache-dir",
+        type=Path,
+        default=None,
+        help="Optional backup cache dir to reuse matching Arm-2 responses by lesion_uid.",
+    )
     parser.add_argument("--quantiles-json", type=Path, default=Path("data/processed/conformal_quantiles.json"))
     args = parser.parse_args(argv)
 
@@ -683,6 +835,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         force_vlm=args.force_vlm,
         min_interval_sec=args.min_interval_sec,
         gemini_model=args.gemini_model,
+        arm2_filename=args.arm2_filename,
+        reuse_lesion_cache_dir=args.reuse_lesion_cache_dir,
     )
     print(f"Precomputed {len(cases)} study cases -> {pool_path}")
     return 0

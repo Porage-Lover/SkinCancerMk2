@@ -16,6 +16,7 @@ from backend.models.dual_stream import DualViewFusionNet
 from scripts.train_multiview import (
     CachedFeatureDataset,
     MasterIndexDataset,
+    compute_lora_fingerprint,
     encode_active_views,
     extract_or_load_frozen_features,
 )
@@ -46,12 +47,14 @@ def export_predictions(
     fusion = DualViewFusionNet(backbone_dim=backbone.embed_dim).to(device).eval()
 
     has_lora = False
+    lora_fp = "frozen"
     if checkpoint_path is not None and checkpoint_path.exists():
         ckpt = torch.load(checkpoint_path, map_location=device, weights_only=False)
         if "fusion_state_dict" in ckpt:
             fusion.load_state_dict(ckpt["fusion_state_dict"], strict=True)
         if "backbone_lora_state_dict" in ckpt and ckpt["backbone_lora_state_dict"]:
             has_lora = True
+            lora_fp = compute_lora_fingerprint(ckpt["backbone_lora_state_dict"])
             lora_r = int(ckpt.get("lora_r", 8))
             lora_alpha = int(ckpt.get("lora_alpha", lora_r * 2))
             lora_targets = ckpt.get("lora_target_modules")
@@ -74,13 +77,33 @@ def export_predictions(
         else None
     )
 
-    if not has_lora:
+    lora_cache_candidate = Path(f"data/processed/features_lora_{backbone_id.value}.pt")
+    use_cached_features = not has_lora
+    selected_cache_path = feature_cache_path
+    if has_lora:
+        req_uids = df["lesion_uid"].astype(str).tolist()
+        for cand in (feature_cache_path, lora_cache_candidate):
+            if cand is not None and cand.exists():
+                meta = torch.load(cand, map_location="cpu", weights_only=False)
+                if (
+                    meta.get("backbone_id") == backbone_id.value
+                    and meta.get("lora_fingerprint", "frozen") == lora_fp
+                    and isinstance(meta.get("lesion_uids"), list)
+                ):
+                    cset = set(str(u) for u in meta["lesion_uids"])
+                    if all(u in cset for u in req_uids):
+                        use_cached_features = True
+                        selected_cache_path = cand
+                        break
+
+    if use_cached_features:
         feats = extract_or_load_frozen_features(
             df=df,
             backbone=backbone,
             device=device,
-            cache_path=feature_cache_path,
+            cache_path=selected_cache_path,
             batch_size=max(batch_size, 64),
+            lora_fingerprint=lora_fp,
         )
         loader = DataLoader(
             CachedFeatureDataset(df, feats),
@@ -104,7 +127,7 @@ def export_predictions(
     with torch.no_grad():
         for batch in loader:
             mod_mask = batch["modality_mask"].to(device, non_blocking=pin_mem)
-            if not has_lora:
+            if use_cached_features:
                 derm_cls = batch["derm_cls"].to(device, non_blocking=pin_mem)
                 clin_cls = batch["clin_cls"].to(device, non_blocking=pin_mem)
             else:

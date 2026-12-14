@@ -586,3 +586,177 @@ def test_precompute_study_cache_vlm_only_resumes_and_preserves_arm4(
     )
     assert (cache_dir / "CASE_001" / "ARM4_FULL_SYSTEM.json").read_text(encoding="utf-8") == arm4_before
 
+
+def test_gemini_dual_key_rotation_and_equity_120_pool_balance(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import precompute_study_cache as psc
+    from backend.services.study_store import partition_into_balanced_blocks
+
+    monkeypatch.setenv("GEMINI_API_KEY", "primary-key-1")
+    monkeypatch.setenv("GEMINI_API_KEY_FALLBACK", "fallback-key-2")
+    monkeypatch.setattr(psc, "_ACTIVE_GEMINI_KEY_IDX", 0)
+    monkeypatch.setattr(psc.time, "sleep", lambda _sec: None)
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: dict) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self) -> dict:
+            return self._payload
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise AssertionError(f"Unexpected HTTP {self.status_code}")
+
+    seen_urls: list[str] = []
+
+    def _fake_post(url: str, json: dict, timeout: int) -> _FakeResp:
+        seen_urls.append(url)
+        if "key=primary-key-1" in url:
+            return _FakeResp(
+                429,
+                {
+                    "error": {
+                        "code": 429,
+                        "message": "Quota exceeded for RequestsPerDay",
+                        "details": [{"violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}],
+                    }
+                },
+            )
+        return _FakeResp(
+            200,
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": '{"top_diagnosis": "Melanoma", "confidence_pct": 91.0, "biopsy_recommended": true, "rationale": "Pigmented asymmetric lesion evaluated on fallback key."}'
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(psc.requests, "post", _fake_post)
+    out = psc._call_frontier_vlm(
+        case={
+            "age": 60,
+            "sex": "female",
+            "anatomical_site": "sole",
+            "modality": "clinical",
+            "clin_image_base64": "data:image/jpeg;base64,AAAA",
+        },
+        provider="gemini",
+        gemini_model="gemini-3.5-flash",
+    )
+    assert out.model_name == "gemini-3.5-flash"
+    assert any("key=primary-key-1" in u for u in seen_urls)
+    assert any("key=fallback-key-2" in u for u in seen_urls)
+
+    # Multi-hour RetryInfo (>300s) without 'PerDay' text must also trigger daily rotation without sleeping 3600s
+    seen_urls.clear()
+    sleeps: list[float] = []
+    monkeypatch.setattr(psc, "_ACTIVE_GEMINI_KEY_IDX", 0)
+    monkeypatch.setattr(psc.time, "sleep", lambda sec: sleeps.append(float(sec)))
+
+    def _fake_long_retry_post(url: str, json: dict, timeout: int) -> _FakeResp:
+        seen_urls.append(url)
+        if "key=primary-key-1" in url:
+            return _FakeResp(
+                429,
+                {
+                    "error": {
+                        "code": 429,
+                        "message": "Rate limit exceeded",
+                        "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "3600s"}],
+                    }
+                },
+            )
+        return _FakeResp(
+            200,
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": '{"top_diagnosis": "Melanoma", "confidence_pct": 91.0, "biopsy_recommended": true, "rationale": "Pigmented asymmetric lesion evaluated on fallback key."}'
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(psc.requests, "post", _fake_long_retry_post)
+    out2 = psc._call_frontier_vlm(
+        case={
+            "age": 60,
+            "sex": "female",
+            "anatomical_site": "sole",
+            "modality": "clinical",
+            "clin_image_base64": "data:image/jpeg;base64,AAAA",
+        },
+        provider="gemini",
+        gemini_model="gemini-3-flash-preview",
+    )
+    assert out2.model_name == "gemini-3-flash-preview"
+    assert max(sleeps) <= 90.0
+    assert any("key=fallback-key-2" in u for u in seen_urls)
+
+    # Equity 120-case pool & 3-block balance check
+    rows = []
+    for i in range(60):
+        rows.append(
+            {
+                "lesion_uid": f"ddi::{i}",
+                "source_dataset": "ddi",
+                "modality": Modality.CLINICAL.value,
+                "anatomical_domain": AnatomicalDomain.NON_ACRAL_CUTANEOUS.value,
+                "fst_clinician": 5,
+                "malignancy_binary": int(i % 2 == 0),
+            }
+        )
+    for i in range(40):
+        rows.append(
+            {
+                "lesion_uid": f"bald::{i}",
+                "source_dataset": "bald",
+                "modality": Modality.DERMOSCOPIC.value,
+                "anatomical_domain": AnatomicalDomain.ACRAL_GLABROUS.value,
+                "fst_clinician": None,
+                "malignancy_binary": int(i % 2 == 0),
+            }
+        )
+    for i in range(100):
+        rows.append(
+            {
+                "lesion_uid": f"milk::{i}",
+                "source_dataset": "milk10k",
+                "modality": Modality.PAIRED.value,
+                "anatomical_domain": AnatomicalDomain.NON_ACRAL_CUTANEOUS.value,
+                "fst_clinician": 2 if i < 50 else None,
+                "malignancy_binary": int(i % 2 == 0),
+            }
+        )
+    sampled = psc._stratified_sample(pd.DataFrame(rows), pool_size=120, seed=42)
+    assert len(sampled) == 120
+    assert int((sampled["malignancy_binary"] == 1).sum()) == 60
+    assert int((sampled["fst_stratum"] == FSTStratum.FST_IV_VI.value).sum()) >= 30
+    assert int((sampled["anatomical_domain"] == AnatomicalDomain.ACRAL_GLABROUS.value).sum()) == 24
+
+    records = [
+        {**r, "case_id": f"CASE_{idx:03d}"} for idx, r in enumerate(sampled.to_dict(orient="records"))
+    ]
+    blocks = partition_into_balanced_blocks(records, n_blocks=3)
+    for blk in blocks:
+        assert len(blk) == 40
+        assert sum(1 for c in blk if c["malignancy_binary"] == 1) == 20
+        assert sum(1 for c in blk if c["fst_stratum"] == FSTStratum.FST_IV_VI.value) == 10
+        assert sum(1 for c in blk if c["anatomical_domain"] == AnatomicalDomain.ACRAL_GLABROUS.value) == 8
+

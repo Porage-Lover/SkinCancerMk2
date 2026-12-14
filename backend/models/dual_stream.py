@@ -39,6 +39,7 @@ class DualViewFusionNet(nn.Module):
         backbone_dim: int,
         hidden_dim: int = 512,
         modality_dropout_p: float = 0.35,
+        tabular_dropout_p: float = 0.35,
         nhead: int = 8,
         num_layers: int = 2,
         dropout: float = 0.15,
@@ -47,6 +48,7 @@ class DualViewFusionNet(nn.Module):
         self.backbone_dim = int(backbone_dim)
         self.hidden_dim = int(hidden_dim)
         self.modality_dropout_p = float(modality_dropout_p)
+        self.tabular_dropout_p = float(tabular_dropout_p)
 
         self.derm_proj = nn.Sequential(
             nn.Linear(self.backbone_dim, self.hidden_dim),
@@ -152,7 +154,19 @@ class DualViewFusionNet(nn.Module):
             [derm_tok, clin_tok, tok_age, tok_sex, tok_site, tok_dom], dim=1
         )  # [B, 6, hidden_dim]
 
-        tab_mask = torch.ones(batch_size, 4, device=device, dtype=effective_mask.dtype)
+        age_active = 1.0 - age_missing
+        sex_active = (sex_id.long() != SEX_TO_ID[Sex.UNKNOWN]).to(effective_mask.dtype)
+        site_known = (site_id.long() != SITE_TO_ID[AnatomicalSite.OTHER_CUTANEOUS]).to(effective_mask.dtype)
+        dom_active = site_known
+        tab_mask = torch.stack([age_active, sex_active, site_known, dom_active], dim=1).to(
+            effective_mask.dtype
+        )
+        if self.training and self.tabular_dropout_p > 0.0:
+            drop_all_tab = (torch.rand(batch_size, 1, device=device) < 0.25).to(effective_mask.dtype)
+            keep_indiv = (torch.rand(batch_size, 4, device=device) >= self.tabular_dropout_p).to(
+                effective_mask.dtype
+            )
+            tab_mask = tab_mask * (1.0 - drop_all_tab) * keep_indiv
         full_active = torch.cat([effective_mask, tab_mask], dim=1)  # [B, 6]
         src_key_padding_mask = full_active < 0.5
 

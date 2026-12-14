@@ -118,6 +118,11 @@ def test_small_sample_strata_clamp_safely_to_one_and_cv_plus():
     assert res_small.small_sample_clamped is True
     assert res_small.triage_action == TriageAction.CONFORMAL_ABSTAIN_SPECIALIST_REFERRAL
 
+    # Exact Vovk order statistic S_(k): for n=22 and alpha=0.10, k=ceil(23*0.9)=21 -> S_(21)=0.21 (not 0.22)
+    q_unit, clamped_unit = _finite_sample_quantile(np.linspace(0.01, 0.22, 22), alpha=0.10)
+    assert clamped_unit is False
+    assert q_unit == pytest.approx(0.21, abs=1e-6)
+
     # 5-fold CV+ on n=30 minority stratum
     rng = np.random.default_rng(7)
     y_cv = np.array([1] * 22 + [0] * 18)
