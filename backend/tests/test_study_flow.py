@@ -760,3 +760,148 @@ def test_gemini_dual_key_rotation_and_equity_120_pool_balance(monkeypatch: pytes
         assert sum(1 for c in blk if c["fst_stratum"] == FSTStratum.FST_IV_VI.value) == 10
         assert sum(1 for c in blk if c["anatomical_domain"] == AnatomicalDomain.ACRAL_GLABROUS.value) == 8
 
+
+def test_graceful_quota_stop_and_atomic_promote_and_compare(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import precompute_study_cache as psc
+    from scripts.compare_arm2_vs_arm4 import evaluate_arm2_vs_arm4
+
+    live_dir = tmp_path / "study_cache"
+    staging_dir = tmp_path / "study_cache_staging"
+    cases = [
+        {
+            "case_id": "CASE_000",
+            "lesion_uid": "ddi::1",
+            "modality": Modality.CLINICAL.value,
+            "anatomical_site": AnatomicalSite.TORSO.value,
+            "anatomical_domain": AnatomicalDomain.NON_ACRAL_CUTANEOUS.value,
+            "fst_stratum": FSTStratum.FST_IV_VI.value,
+            "malignancy_binary": 1,
+            "p_mal": 0.88,
+            "age": 55,
+            "sex": "female",
+            "clin_image_base64": "data:image/jpeg;base64,AAAA",
+        },
+        {
+            "case_id": "CASE_001",
+            "lesion_uid": "bald::2",
+            "modality": Modality.DERMOSCOPIC.value,
+            "anatomical_site": AnatomicalSite.SOLE.value,
+            "anatomical_domain": AnatomicalDomain.ACRAL_GLABROUS.value,
+            "fst_stratum": FSTStratum.UNKNOWN_FST.value,
+            "malignancy_binary": 0,
+            "p_mal": 0.08,
+            "age": 42,
+            "sex": "male",
+            "derm_image_base64": "data:image/jpeg;base64,BBBB",
+        },
+    ]
+    psc.precompute_study_cache(cases=cases, cache_dir=live_dir, vlm_provider="mock")
+    # Prepare uniform flash-lite live cache & identical staging master_pool
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    (staging_dir / "master_pool.json").write_text(
+        (live_dir / "master_pool.json").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    for cid, mal, bio in (("CASE_000", True, False), ("CASE_001", False, False)):
+        lite_payload = Arm2FrontierVLMPayload(
+            provider="gemini",
+            model_name="gemini-3.5-flash-lite",
+            top_diagnosis="Benign nevus" if not bio else "Melanoma",
+            confidence_pct=70.0,
+            biopsy_recommended=bio,
+            rationale="Flash-lite baseline evaluation for paired benchmark test.",
+        )
+        (live_dir / cid / "ARM2_FRONTIER_VLM.json").write_text(
+            lite_payload.model_dump_json(indent=2), encoding="utf-8"
+        )
+        (live_dir / cid / "ARM2_FLASH_LITE_SUPPLEMENTARY.json").write_text(
+            lite_payload.model_dump_json(indent=2), encoding="utf-8"
+        )
+
+    # 1. --graceful-quota-stop saves CASE_000 and exits 0 cleanly on DailyQuotaExhaustedError at CASE_001
+    calls = {"n": 0}
+
+    def _fake_vlm(case: dict, provider: str, gemini_model: str | None = None) -> Arm2FrontierVLMPayload:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise psc.DailyQuotaExhaustedError("Simulated 20 RPD cap")
+        return Arm2FrontierVLMPayload(
+            provider="gemini",
+            model_name=gemini_model or "gemini-3.5-flash",
+            top_diagnosis="Melanoma",
+            confidence_pct=86.0,
+            biopsy_recommended=True,
+            rationale="Flagship VLM melanoma assessment before quota stop.",
+        )
+
+    monkeypatch.setattr(psc, "_call_frontier_vlm", _fake_vlm)
+    rc = psc.main(
+        [
+            "--cache-dir",
+            str(staging_dir),
+            "--vlm-only",
+            "--vlm-provider",
+            "gemini",
+            "--gemini-model",
+            "gemini-3.5-flash",
+            "--min-interval-sec",
+            "0.0",
+            "--graceful-quota-stop",
+        ]
+    )
+    assert rc == 0
+    assert (staging_dir / "CASE_000" / "ARM2_FRONTIER_VLM.json").exists()
+    assert not (staging_dir / "CASE_001" / "ARM2_FRONTIER_VLM.json").exists()
+
+    # 2. promote_arm2_cache refuses incomplete cache and mixed-model cache
+    with pytest.raises(ValueError, match="incomplete"):
+        psc.promote_arm2_cache(staging_dir, live_dir, expected_model="gemini-3.5-flash")
+
+    wrong_model = Arm2FrontierVLMPayload(
+        provider="gemini",
+        model_name="gemini-3-flash-preview",
+        top_diagnosis="Acral nevus",
+        confidence_pct=80.0,
+        biopsy_recommended=False,
+        rationale="Mismatched model payload that must fail atomic promotion.",
+    )
+    (staging_dir / "CASE_001").mkdir(parents=True, exist_ok=True)
+    (staging_dir / "CASE_001" / "ARM2_FRONTIER_VLM.json").write_text(
+        wrong_model.model_dump_json(indent=2), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="Model mismatch"):
+        psc.promote_arm2_cache(staging_dir, live_dir, expected_model="gemini-3.5-flash")
+
+    # Live cache must remain untouched (still flash-lite)
+    assert (
+        json.loads((live_dir / "CASE_000" / "ARM2_FRONTIER_VLM.json").read_text())["model_name"]
+        == "gemini-3.5-flash-lite"
+    )
+
+    # 3. compare_arm2_vs_arm4 computes exact paired metrics over matching flagship cases only
+    report = evaluate_arm2_vs_arm4(
+        study_cache_dir=live_dir,
+        flagship_dir=staging_dir,
+        flagship_model="gemini-3.5-flash",
+    )
+    assert report["n_pool"] == 2
+    assert report["flagship_completed"] == 1
+    assert report["flagship_remaining"] == 1
+    assert report["paired_flagship"]["OVERALL"]["arm2_flagship"]["tp"] == 1
+    assert report["paired_flagship"]["OVERALL"]["arm2_flagship"]["fn"] == 0
+    assert report["paired_flagship"]["OVERALL"]["arm2_flash_lite"]["fn"] == 1
+    assert report["paired_flagship"]["FST_IV_VI"]["n"] == 1
+
+    # 4. Complete CASE_001 with matching flagship model -> atomic promote succeeds
+    right_model = wrong_model.model_copy(update={"model_name": "gemini-3.5-flash"})
+    (staging_dir / "CASE_001" / "ARM2_FRONTIER_VLM.json").write_text(
+        right_model.model_dump_json(indent=2), encoding="utf-8"
+    )
+    promoted = psc.promote_arm2_cache(staging_dir, live_dir, expected_model="gemini-3.5-flash")
+    assert promoted == 2
+    assert (
+        json.loads((live_dir / "CASE_001" / "ARM2_FRONTIER_VLM.json").read_text())["model_name"]
+        == "gemini-3.5-flash"
+    )
+

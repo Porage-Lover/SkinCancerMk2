@@ -61,6 +61,8 @@ def _post_gemini_json(url: str, payload: dict[str, Any], timeout: int = 90) -> A
                 "curl",
                 "-4",
                 "-sS",
+                "--connect-timeout",
+                "15",
                 "--max-time",
                 str(int(timeout)),
                 "-w",
@@ -266,7 +268,7 @@ def _call_frontier_vlm(
                     resp = _post_gemini_json(
                         url,
                         {"contents": [{"parts": parts}], "generationConfig": gen_cfg},
-                        timeout=150,
+                        timeout=75,
                     )
                     if resp.status_code == 400 and "thinkingConfig" in gen_cfg:
                         err_text = str(getattr(resp, "text", ""))
@@ -275,7 +277,7 @@ def _call_frontier_vlm(
                             continue
                     if resp.status_code == 429:
                         retry_sec, is_daily = _parse_gemini_retry_info(resp)
-                        if is_daily and (retry_sec is None or retry_sec > 300.0):
+                        if is_daily:
                             if saw_daily_429:
                                 if _ACTIVE_GEMINI_KEY_IDX + 1 < len(api_keys):
                                     _ACTIVE_GEMINI_KEY_IDX += 1
@@ -290,6 +292,10 @@ def _call_frontier_vlm(
                                     f"{getattr(resp, 'text', '')[:300]}"
                                 )
                             saw_daily_429 = True
+                            print(
+                                f"  [retry {attempt}/8] {case.get('case_id', '')} HTTP 429 (daily=True, wait=15s)",
+                                flush=True,
+                            )
                             time.sleep(15.0)
                             continue
                         wait_s = (
@@ -297,10 +303,19 @@ def _call_frontier_vlm(
                             if retry_sec is not None
                             else min(15.0 * (2 ** (attempt - 1)), 75.0)
                         )
+                        print(
+                            f"  [retry {attempt}/8] {case.get('case_id', '')} HTTP 429 (daily=False, wait={wait_s:.0f}s)",
+                            flush=True,
+                        )
                         time.sleep(wait_s)
                         continue
                     if resp.status_code in {500, 502, 503, 504}:
-                        time.sleep(min(15.0 * (2 ** (attempt - 1)), 75.0))
+                        wait_s = min(15.0 * (2 ** (attempt - 1)), 75.0)
+                        print(
+                            f"  [retry {attempt}/8] {case.get('case_id', '')} HTTP {resp.status_code} (daily=False, wait={wait_s:.0f}s)",
+                            flush=True,
+                        )
+                        time.sleep(wait_s)
                         continue
                     resp.raise_for_status()
                     cand_parts = resp.json()["candidates"][0]["content"]["parts"]
@@ -325,7 +340,12 @@ def _call_frontier_vlm(
                 except (requests.Timeout, requests.ConnectionError, json.JSONDecodeError, KeyError, IndexError) as exc:
                     last_exc = exc
                     if attempt < 8:
-                        time.sleep(min(15.0 * (2 ** (attempt - 1)), 75.0))
+                        wait_s = min(15.0 * (2 ** (attempt - 1)), 75.0)
+                        print(
+                            f"  [retry {attempt}/8] {case.get('case_id', '')} {type(exc).__name__} (wait={wait_s:.0f}s)",
+                            flush=True,
+                        )
+                        time.sleep(wait_s)
                         continue
                     raise
             if rotated_key:
@@ -752,6 +772,77 @@ def precompute_study_cache(
     return master_pool_path
 
 
+def _count_completed_arm2(
+    cache_dir: Path,
+    cases: list[dict[str, Any]],
+    provider: str,
+    target_model: str,
+    arm2_filename: str,
+) -> int:
+    completed = 0
+    for idx, raw in enumerate(cases):
+        case_id = str(raw.get("case_id") or f"CASE_{idx:03d}")
+        p = cache_dir / case_id / arm2_filename
+        if not p.exists():
+            continue
+        try:
+            existing = Arm2FrontierVLMPayload.model_validate_json(p.read_text(encoding="utf-8"))
+            if existing.provider == provider and (
+                provider != "gemini" or existing.model_name == target_model
+            ):
+                completed += 1
+        except Exception:
+            continue
+    return completed
+
+
+def promote_arm2_cache(
+    staging_dir: Path,
+    target_dir: Path,
+    expected_model: str,
+    arm2_filename: str = f"{StudyArm.ARM2_FRONTIER_VLM.value}.json",
+) -> int:
+    """Atomically validate and promote a 100% complete single-model Arm-2 staging cache."""
+    staging_pool_path = staging_dir / "master_pool.json"
+    target_pool_path = target_dir / "master_pool.json"
+    if not staging_pool_path.exists():
+        raise ValueError(f"Missing staging master_pool.json at {staging_pool_path}.")
+    if not target_pool_path.exists():
+        raise ValueError(f"Missing target master_pool.json at {target_pool_path}.")
+
+    staging_pool = json.loads(staging_pool_path.read_text(encoding="utf-8"))
+    target_pool = json.loads(target_pool_path.read_text(encoding="utf-8"))
+    if not staging_pool or len(staging_pool) != len(target_pool):
+        raise ValueError(
+            f"master_pool.json length mismatch: staging={len(staging_pool)}, target={len(target_pool)}."
+        )
+    staging_pairs = [(str(e["case_id"]), str(e["lesion_uid"])) for e in staging_pool]
+    target_pairs = [(str(e["case_id"]), str(e["lesion_uid"])) for e in target_pool]
+    if staging_pairs != target_pairs:
+        raise ValueError("staging and target master_pool.json case_id/lesion_uid ordering do not match.")
+
+    validated_payloads: list[tuple[Path, str]] = []
+    for case_id, _ in staging_pairs:
+        src_path = staging_dir / case_id / arm2_filename
+        if not src_path.exists():
+            raise ValueError(f"Cannot promote incomplete staging cache: missing {src_path}.")
+        raw_text = src_path.read_text(encoding="utf-8")
+        parsed = Arm2FrontierVLMPayload.model_validate_json(raw_text)
+        if parsed.provider == "mock":
+            raise ValueError(f"Refusing to promote mock Arm-2 payload at {src_path}.")
+        if parsed.model_name != expected_model:
+            raise ValueError(
+                f"Model mismatch at {src_path}: got '{parsed.model_name}', expected '{expected_model}'."
+            )
+        dst_path = target_dir / case_id / arm2_filename
+        validated_payloads.append((dst_path, raw_text))
+
+    for dst_path, raw_text in validated_payloads:
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        dst_path.write_text(raw_text, encoding="utf-8")
+    return len(validated_payloads)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     load_dotenv()
     parser = argparse.ArgumentParser(description="Precompute Arm 2/3/4 payloads for 120 master pool cases.")
@@ -780,10 +871,22 @@ def main(argv: Optional[list[str]] = None) -> int:
         default=None,
         help="Optional backup cache dir to reuse matching Arm-2 responses by lesion_uid.",
     )
+    parser.add_argument(
+        "--graceful-quota-stop",
+        action="store_true",
+        help="Exit 0 with a progress summary if DailyQuotaExhaustedError fires mid-run.",
+    )
+    parser.add_argument(
+        "--promote-to",
+        type=Path,
+        default=None,
+        help="After completing all cases cleanly, atomically promote Arm-2 JSONs into this target cache dir.",
+    )
     parser.add_argument("--quantiles-json", type=Path, default=Path("data/processed/conformal_quantiles.json"))
     args = parser.parse_args(argv)
 
     provider: Literal["gemini", "openai", "mock"] = "mock" if args.mock_vlm else args.vlm_provider
+    target_model = args.gemini_model or os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
     master_pool_path = args.cache_dir / "master_pool.json"
     if args.vlm_only:
         if not master_pool_path.exists():
@@ -825,20 +928,51 @@ def main(argv: Optional[list[str]] = None) -> int:
 
             reg = get_registry()
 
-    pool_path = precompute_study_cache(
-        cases=cases,
-        cache_dir=args.cache_dir,
-        vlm_provider=provider,
-        calibrator=cal,
-        registry=reg,
-        vlm_only=args.vlm_only,
-        force_vlm=args.force_vlm,
-        min_interval_sec=args.min_interval_sec,
-        gemini_model=args.gemini_model,
-        arm2_filename=args.arm2_filename,
-        reuse_lesion_cache_dir=args.reuse_lesion_cache_dir,
-    )
+    try:
+        pool_path = precompute_study_cache(
+            cases=cases,
+            cache_dir=args.cache_dir,
+            vlm_provider=provider,
+            calibrator=cal,
+            registry=reg,
+            vlm_only=args.vlm_only,
+            force_vlm=args.force_vlm,
+            min_interval_sec=args.min_interval_sec,
+            gemini_model=args.gemini_model,
+            arm2_filename=args.arm2_filename,
+            reuse_lesion_cache_dir=args.reuse_lesion_cache_dir,
+        )
+    except DailyQuotaExhaustedError as exc:
+        if args.graceful_quota_stop:
+            done = _count_completed_arm2(
+                cache_dir=args.cache_dir,
+                cases=cases,
+                provider=provider,
+                target_model=target_model,
+                arm2_filename=args.arm2_filename,
+            )
+            remaining = len(cases) - done
+            print(
+                f"Daily quota reached ({exc}). Completed {done}/{len(cases)} cases for "
+                f"{target_model} in {args.cache_dir}; {remaining} remaining. "
+                "Re-run after daily quota reset or with a billed key.",
+                flush=True,
+            )
+            return 0
+        raise
+
     print(f"Precomputed {len(cases)} study cases -> {pool_path}")
+    if args.promote_to is not None:
+        n_promoted = promote_arm2_cache(
+            staging_dir=args.cache_dir,
+            target_dir=args.promote_to,
+            expected_model=target_model,
+            arm2_filename=args.arm2_filename,
+        )
+        print(
+            f"Promoted {n_promoted}/{len(cases)} uniform {target_model} Arm-2 payloads -> {args.promote_to}",
+            flush=True,
+        )
     return 0
 
 
