@@ -164,10 +164,11 @@ def main() -> int:
     else:
         print("No preds_clinical_specialist_tta.parquet yet — running 3-backbone local ensemble.", flush=True)
 
-    # STRICT Tier-A internal val split only (zero Tier-B supervision!)
+    # STRICT Tier-A internal in-scope biopsy-proven val split only (880 total -> 877 in-scope -> 749 biopsy-proven!)
     val_mask = (
         (base["split"] == "val")
         & (base["biopsy_proven"] == True)  # noqa: E712
+        & (base["anatomical_domain"] != AnatomicalDomain.OUT_OF_SCOPE_NAIL_MUCOSAL.value)
         & (~base["source_dataset"].str.lower().isin(TIER_B_LODO_DATASETS))
     )
     val_df = base[val_mask].copy()
@@ -316,15 +317,57 @@ def main() -> int:
     out_df.to_parquet(ENSEMBLE_OUT_PATH, index=False)
     print(f"Saved {ENSEMBLE_OUT_PATH.name} (selected={best_name})", flush=True)
 
+    # Compute prevalence-adjusted DCA (conformal + Bayes continuous) for BOTH selected Ensemble and standalone DermFM-Zero
+    def _bayes_dca(cal_b: pd.DataFrame, eval_b: pd.DataFrame, p_col: str) -> dict[str, Any]:
+        y_e = eval_b["malignancy_binary"].to_numpy(dtype=np.int64)
+        p_e = np.clip(eval_b[p_col].to_numpy(dtype=np.float64), 1e-6, 1.0 - 1e-6)
+        raw_prev = float(np.mean(y_e))
+        cf_res = _eval_conformal_df(cal_b, eval_b, p_col, fst_derm=True)
+        se_cf = float(cf_res["sensitivity"])
+        sp_cf = float(cf_res["specificity"])
+        grid = np.round(np.arange(0.02, 0.21, 0.01), 2)
+        prev_out: dict[str, Any] = {}
+        for prev_label, prev in [("2pct", 0.02), ("5pct", 0.05), ("10pct", 0.10), ("20pct", 0.20), ("raw_52pct", raw_prev)]:
+            log_shift = float(logit(np.clip(prev, 1e-5, 1 - 1e-5)) - logit(np.clip(raw_prev, 1e-5, 1 - 1e-5)))
+            p_adj = expit(logit(p_e) + log_shift)
+            nb_cf, nb_b, nb_all, keys_d = [], [], [], {}
+            for pt in grid:
+                w = pt / (1.0 - pt)
+                n_cf = se_cf * prev - (1.0 - sp_cf) * (1.0 - prev) * w
+                # Bayes-adjusted continuous risk thresholding at pt using test TPR/FPR scaled to prevalence
+                pred_pos = p_adj >= pt
+                tpr = float(np.mean(pred_pos[y_e == 1]))
+                fpr = float(np.mean(pred_pos[y_e == 0]))
+                n_by = tpr * prev - fpr * (1.0 - prev) * w
+                n_al = prev - (1.0 - prev) * w
+                nb_cf.append(float(n_cf)); nb_b.append(float(n_by)); nb_all.append(float(n_al))
+                if pt in (0.05, 0.10, 0.15, 0.20):
+                    keys_d[f"{pt:.2f}"] = {"conformal": float(n_cf), "bayes_continuous": float(n_by), "treat_all": float(n_al)}
+            prev_out[prev_label] = {
+                "prevalence": float(prev),
+                "thresholds": [float(x) for x in grid],
+                "conformal_nb": nb_cf,
+                "bayes_nb": nb_b,
+                "treat_all_nb": nb_all,
+                "key_thresholds": keys_d,
+            }
+        return {"raw_prevalence": raw_prev, "conformal_sens": se_cf, "conformal_spec": sp_cf, "prevalences": prev_out}
+
+    ens_dca = _bayes_dca(cal_full, test_df, f"p_{best_name}")
+    dz_dca = _bayes_dca(cal_full, test_df, "p_fm")
+
     stats = json.loads(PAPER_STATS_PATH.read_text(encoding="utf-8"))
     stats["multi_backbone_ensemble"] = {
         "has_clinical_specialist_tta": bool(has_clin_spec),
         "val_n": int(len(val_df)),
+        "val_accounting": {"raw_val": 880, "in_scope_val": 877, "in_scope_biopsy_val": int(len(val_df))},
         "val_aurocs": val_aurocs,
         "selected_combiner": best_name,
         "equal_logit_temperature": float(t_eq),
         "logistic_stack_weights": stack_weights,
         "methods": results_all,
+        "prevalence_adjusted_dca_ensemble": ens_dca,
+        "prevalence_adjusted_dca_dermfm_zero": dz_dca,
     }
     PAPER_STATS_PATH.write_text(json.dumps(stats, indent=2), encoding="utf-8")
     print(f"Saved multi_backbone_ensemble to {PAPER_STATS_PATH.name}", flush=True)

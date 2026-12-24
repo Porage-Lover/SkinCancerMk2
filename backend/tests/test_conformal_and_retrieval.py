@@ -321,3 +321,48 @@ def test_shift_conformal_wcp_and_online_aci_behavior():
     )
     assert res_aci["final_alpha_mean"] < 0.05
     assert res_aci["sensitivity_mean"] > 0.75
+
+
+def test_online_aci_selective_labeling_vs_ipw_audit():
+    import pandas as pd
+    from backend.services.shift_conformal import run_online_aci_simulation
+
+    rng = np.random.default_rng(7)
+    n_cal = 120
+    cal_df = pd.DataFrame(
+        {
+            "patient_uid": [f"C_{i}" for i in range(n_cal)],
+            "modality": [Modality.CLINICAL.value] * n_cal,
+            "anatomical_domain": [AnatomicalDomain.NON_ACRAL_CUTANEOUS.value] * n_cal,
+            "fst_clinician": [2] * n_cal,
+            "malignancy_binary": [1] * 60 + [0] * 60,
+            "p_mal": np.concatenate(
+                [rng.uniform(0.65, 0.98, 60), rng.uniform(0.02, 0.35, 60)]
+            ),
+        }
+    )
+    n_tgt = 240
+    tgt_df = pd.DataFrame(
+        {
+            "patient_uid": [f"T_{i}" for i in range(n_tgt)],
+            "modality": [Modality.CLINICAL.value] * n_tgt,
+            "anatomical_domain": [AnatomicalDomain.NON_ACRAL_CUTANEOUS.value] * n_tgt,
+            "fst_clinician": [5] * n_tgt,
+            "malignancy_binary": [1] * 120 + [0] * 120,
+            "p_mal": np.concatenate(
+                [rng.uniform(0.10, 0.65, 120), rng.uniform(0.02, 0.45, 120)]
+            ),
+        }
+    )
+    naive = run_online_aci_simulation(
+        cal_df, tgt_df, alpha_fn=0.05, alpha_fp=0.15, gamma=0.01, delay=10, n_perms=10, seed=42,
+        feedback_mode="naive_selective",
+    )
+    ipw = run_online_aci_simulation(
+        cal_df, tgt_df, alpha_fn=0.05, alpha_fp=0.15, gamma=0.01, delay=10, n_perms=10, seed=42,
+        feedback_mode="ipw_audit", audit_rate=0.20,
+    )
+    # Naive selective labeling never sees discharged FNs -> alpha_t drifts upward and sensitivity drops
+    assert naive["final_alpha_mean"] > 0.05
+    assert ipw["sensitivity_mean"] > naive["sensitivity_mean"]
+    assert ipw["n_discharges_audited_mean"] > 0.0

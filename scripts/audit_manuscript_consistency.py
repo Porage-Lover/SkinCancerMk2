@@ -101,32 +101,30 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("ls_50p_mean_n", f"{int(round(ls['50pct']['mean_actual_n_cal'])):,}"),
     ])
 
-    # Legacy nested 120-case Gemini summary checks (superseded by VLM-500 below for DermFM-Zero/CV+ rows)
+    # Legacy nested 120-case Gemini score granularity checks (canonical DermFM-Zero 0.7794 checked via VLM-500 below)
     vf = stats["vlm_fair_benchmark_120"]
     vov = vf["cohorts"]["OVERALL"]
     cfg = vf["conformal_wrapped_gemini_3_5_flash_global_cvplus"]["OVERALL"]
-    pt_ov = vf["paired_auroc_tests"]["OVERALL"]
     gr_fl = vf["score_granularity_diagnostics"]["gemini_3_5_flash"]
     checks.extend([
-        ("vlm_ov_dz_auroc_cached", f"{vov['dermfm_zero']['auroc']:.4f}"),
         ("vlm_ov_fl_auroc", f"{vov['gemini_3_5_flash']['auroc']:.4f}"),
         ("vlm_ov_lt_auroc", f"{vov['gemini_3_5_flash_lite']['auroc']:.4f}"),
         ("vlm_cfg_abst", f"{100*cfg['abstention_rate']:.1f}%"),
-        ("vlm_ov_delong_p", f"{pt_ov['delong_p_value']:.4f}"),
         ("vlm_fl_unique", str(gr_fl["n_unique_scores"])),
         ("vlm_fl_max_tie", str(gr_fl["largest_tie_group_size"])),
     ])
 
-    # Prevalence-adjusted DCA
-    pdca = stats["prevalence_adjusted_dca_dermfm_zero"]["prevalences"]
+    # Ensemble-aligned Prevalence-Adjusted DCA (val_logistic_stack, val_n=749)
+    edca = stats["multi_backbone_ensemble"]["prevalence_adjusted_dca_ensemble"]["prevalences"]
     checks.extend([
-        ("dca_2p_05_conf", f"{pdca['2pct']['key_thresholds']['0.05']['conformal_dermfm_zero']:.4f}".replace("-", "−")),
-        ("dca_2p_05_bayes", f"{pdca['2pct']['key_thresholds']['0.05']['bayes_adjusted_p_mal']:.4f}"),
-        ("dca_5p_05_conf", f"{pdca['5pct']['key_thresholds']['0.05']['conformal_dermfm_zero']:.4f}"),
-        ("dca_10p_10_conf", f"{pdca['10pct']['key_thresholds']['0.10']['conformal_dermfm_zero']:.4f}"),
-        ("dca_10p_10_bayes", f"{pdca['10pct']['key_thresholds']['0.10']['bayes_adjusted_p_mal']:.4f}"),
-        ("dca_20p_20_conf", f"{pdca['20pct']['key_thresholds']['0.20']['conformal_dermfm_zero']:.4f}"),
-        ("dca_20p_20_bayes", f"{pdca['20pct']['key_thresholds']['0.20']['bayes_adjusted_p_mal']:.4f}"),
+        ("edca_2p_05_conf", f"{edca['2pct']['key_thresholds']['0.05']['conformal']:.4f}".replace("-", "−")),
+        ("edca_2p_05_bayes", f"{edca['2pct']['key_thresholds']['0.05']['bayes_continuous']:.4f}"),
+        ("edca_5p_05_conf", f"{edca['5pct']['key_thresholds']['0.05']['conformal']:.4f}"),
+        ("edca_10p_10_conf", f"{edca['10pct']['key_thresholds']['0.10']['conformal']:.4f}"),
+        ("edca_10p_10_bayes", f"{edca['10pct']['key_thresholds']['0.10']['bayes_continuous']:.4f}"),
+        ("edca_20p_20_conf", f"{edca['20pct']['key_thresholds']['0.20']['conformal']:.4f}"),
+        ("edca_20p_20_bayes", f"{edca['20pct']['key_thresholds']['0.20']['bayes_continuous']:.4f}"),
+        ("edca_raw_10_conf", f"{edca['raw_52pct']['key_thresholds']['0.10']['conformal']:.4f}"),
     ])
 
     # Retrained 7-attr MONET MLP
@@ -195,7 +193,7 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("rag_interception_pct", f"{100*rag['verifier_interception_fallback_rate']:.2f}%"),
     ])
 
-    # Phase 1: WCP & Online ACI
+    # Phase 1: WCP & Online ACI feedback regimes (oracle, naive_selective, ipw_audit)
     sc = stats["shift_conformal_adaptation"]
     wm = sc["wcp_by_target"]["MRA_MIDAS"]
     wp = sc["wcp_by_target"]["TIER_B_POOLED"]
@@ -205,6 +203,10 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
     ap = sc["online_aci_by_target"]["TIER_B_POOLED"]["d10_g0.01"]
     ad = sc["online_aci_by_target"]["DDI"]["d10_g0.01"]
     ad2 = sc["online_aci_by_target"]["DDI2"]["d10_g0.01"]
+    fb_p = sc["online_aci_feedback_regimes"]["TIER_B_POOLED"]
+    fb_m = sc["online_aci_feedback_regimes"]["MRA_MIDAS"]
+    fb_d = sc["online_aci_feedback_regimes"]["DDI"]
+    fb_d2 = sc["online_aci_feedback_regimes"]["DDI2"]
     checks.extend([
         ("wcp_pooled_sens", f"{100*wp['wcp_label_free']['sensitivity']:.2f}%"),
         ("wcp_pooled_spec", f"{100*wp['wcp_label_free']['specificity']:.2f}%"),
@@ -216,11 +218,19 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("wcp_ddi2_ess", f"{wd2['ess_source_all']:.1f}"),
         ("aci_mra_sens", f"{100*am['sensitivity_mean']:.2f}"),
         ("aci_mra_spec", f"{100*am['specificity_mean']:.2f}"),
-        ("aci_mra_abst", f"{100*am['abstention_mean']:.2f}"),
         ("aci_pooled_sens", f"{100*ap['sensitivity_mean']:.2f}"),
         ("aci_pooled_spec", f"{100*ap['specificity_mean']:.2f}"),
         ("aci_ddi_sens", f"{100*ad['sensitivity_mean']:.2f}"),
         ("aci_ddi2_sens", f"{100*ad2['sensitivity_mean']:.2f}"),
+        ("aci_naive_pooled_sens", f"{100*fb_p['naive_selective']['sensitivity_mean']:.2f}"),
+        ("aci_naive_mra_sens", f"{100*fb_m['naive_selective']['sensitivity_mean']:.2f}"),
+        ("aci_naive_ddi_sens", f"{100*fb_d['naive_selective']['sensitivity_mean']:.2f}"),
+        ("aci_naive_ddi2_sens", f"{100*fb_d2['naive_selective']['sensitivity_mean']:.2f}"),
+        ("aci_ipw10_pooled_sens", f"{100*fb_p['ipw_audit_10pct']['sensitivity_mean']:.2f}"),
+        ("aci_ipw20_pooled_sens", f"{100*fb_p['ipw_audit_20pct']['sensitivity_mean']:.2f}"),
+        ("aci_ipw10_mra_sens", f"{100*fb_m['ipw_audit_10pct']['sensitivity_mean']:.2f}"),
+        ("aci_ipw20_mra_sens", f"{100*fb_m['ipw_audit_20pct']['sensitivity_mean']:.2f}"),
+        ("aci_ipw10_mra_aud", f"{fb_m['ipw_audit_10pct']['n_discharges_audited_mean']:.1f}"),
     ])
 
     # Phase 2: Multi-backbone ensemble + clinical specialist blend
@@ -242,25 +252,32 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ])
     checks.append(("ens_val_stack_auc", f"{stats['multi_backbone_ensemble']['val_aurocs']['val_logistic_stack']:.4f}"))
 
-    # Phase 3: Powered VLM-500 + nested 120 4-model comparison
+    # Phase 3: Powered multi-vendor medical VLM-500 (MedGemma-4B-IT + Qwen2.5-VL-7B/3B) + nested 120
     vm = stats["vlm500_benchmark"]
     c500 = vm["cohorts_500"]
     checks.extend([
         ("v500_ov_ens_auc", f"{c500['OVERALL_500']['p_mal_ensemble']['auroc']:.4f}"),
         ("v500_ov_dz_auc", f"{c500['OVERALL_500']['p_mal_dermfm_zero']['auroc']:.4f}"),
+        ("v500_ov_mg_lp_auc", f"{c500['OVERALL_500']['medgemma_4b_it_logprob']['auroc']:.4f}"),
+        ("v500_ov_mg_vb_auc", f"{c500['OVERALL_500']['medgemma_4b_it_verbal']['auroc']:.4f}"),
+        ("v500_ov_mg_lp_abst", f"{100*c500['OVERALL_500']['medgemma_4b_it_logprob']['cvplus_global']['abstention_rate']:.1f}%"),
+        ("v500_ov_mg_vb_abst", f"{100*c500['OVERALL_500']['medgemma_4b_it_verbal']['cvplus_global']['abstention_rate']:.1f}%"),
         ("v500_ov_q7_lp_auc", f"{c500['OVERALL_500']['qwen2_5_vl_7b_logprob']['auroc']:.4f}"),
         ("v500_ov_q7_vb_auc", f"{c500['OVERALL_500']['qwen2_5_vl_7b_verbal']['auroc']:.4f}"),
         ("v500_ov_q3_lp_auc", f"{c500['OVERALL_500']['qwen2_5_vl_3b_instruct_logprob']['auroc']:.4f}"),
         ("v500_ov_q3_vb_auc", f"{c500['OVERALL_500']['qwen2_5_vl_3b_instruct_verbal']['auroc']:.4f}"),
         ("v500_fst_ens_auc", f"{c500['FST_IV_VI_218']['p_mal_ensemble']['auroc']:.4f}"),
+        ("v500_fst_mg_vb_auc", f"{c500['FST_IV_VI_218']['medgemma_4b_it_verbal']['auroc']:.4f}"),
         ("v500_fst_q7_lp_auc", f"{c500['FST_IV_VI_218']['qwen2_5_vl_7b_logprob']['auroc']:.4f}"),
         ("v500_acr_q7_lp_auc", f"{c500['ACRAL_113']['qwen2_5_vl_7b_logprob']['auroc']:.4f}"),
         ("v500_acr_q7_lp_spec", f"{100*c500['ACRAL_113']['qwen2_5_vl_7b_logprob']['cvplus_global']['specificity']:.1f}"),
-        ("v500_acr_q7_vb_spec", f"{100*c500['ACRAL_113']['qwen2_5_vl_7b_verbal']['cvplus_global']['specificity']:.1f}"),
         ("v500_n120_ens_auc", f"{vm['nested_120_4way']['p_mal_ensemble']['auroc']:.4f}"),
+        ("v500_n120_dz_auc", f"{vm['nested_120_4way']['p_mal_dermfm_zero']['auroc']:.4f}"),
+        ("v500_n120_dz_gem_p", f"{vm['canonical_dermfm_vs_gemini_120_delong_p']:.4f}"),
         ("v500_n120_gem_auc", f"{vm['nested_120_4way']['gemini_3_5_flash_verbal']['auroc']:.4f}"),
         ("v500_n120_q7_auc", f"{vm['nested_120_4way']['qwen2_5_vl_7b_logprob']['auroc']:.4f}"),
-        ("v500_n120_q3_auc", f"{vm['nested_120_4way']['qwen2_5_vl_3b_instruct_logprob']['auroc']:.4f}"),
+        ("v500_n120_mg_lp_auc", f"{vm['nested_120_4way']['medgemma_4b_it_logprob']['auroc']:.4f}"),
+        ("v500_acral_min_mal", f"{vm['acral_113_cvplus_tail_diagnostic']['lowest_3_malignant_p_mal'][0]:.4f}"),
     ])
 
     # Phase 4: Category-routed RAG v2 & MedSAM 869/877

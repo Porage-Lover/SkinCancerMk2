@@ -301,3 +301,11 @@ def test_rag_category_routing_plan_separates_cancers_and_benign_surveillance():
     assert route_nv == "benign_surveillance"
     assert allowed_nv == frozenset({"aad-melanoma.pdf"})
     assert "monitoring" in q_nv
+
+
+def test_benign_surveillance_invasive_filter_excludes_surgical_terms():
+    from backend.services.rag_scribe import BENIGN_SURVEILLANCE_EXCERPT, INVASIVE_SURGICAL_RE
+
+    assert INVASIVE_SURGICAL_RE.search("Wide local excision with 1 cm margins and SLNB staging is advised.")
+    assert INVASIVE_SURGICAL_RE.search("Consider Mohs micrographic surgery or adjuvant radiotherapy.")
+    assert not INVASIVE_SURGICAL_RE.search(BENIGN_SURVEILLANCE_EXCERPT)

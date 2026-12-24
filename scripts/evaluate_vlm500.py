@@ -120,16 +120,53 @@ def main() -> int:
         merged[f"{tag}_verbal"] = [mp_v.get(str(u), np.nan) for u in merged["lesion_uid"]]
         score_cols.extend([f"{tag}_logprob", f"{tag}_verbal"])
 
-    # Attach Gemini 3.5 Flash on the nested N=120 subset
+    # Attach Gemini 3.5 Flash (and Flash-Lite) on the nested N=120 subset
     gem_map: dict[str, float] = {}
+    gem_lite_map: dict[str, float] = {}
     for r in merged[merged["in_gemini120"]].itertuples(index=False):
         cid = str(r.case_id_120)
         fl = Arm2FrontierVLMPayload.model_validate_json((STUDY_CACHE_DIR / cid / f"{StudyArm.ARM2_FRONTIER_VLM.value}.json").read_text())
         c = float(fl.confidence_pct) / 100.0
         gem_map[str(r.lesion_uid)] = c if fl.biopsy_recommended else (1.0 - c)
+        lt_p = STUDY_CACHE_DIR / cid / "ARM2_FLASH_LITE_SUPPLEMENTARY.json"
+        if lt_p.exists():
+            lt = Arm2FrontierVLMPayload.model_validate_json(lt_p.read_text())
+            cl = float(lt.confidence_pct) / 100.0
+            gem_lite_map[str(r.lesion_uid)] = cl if lt.biopsy_recommended else (1.0 - cl)
     merged["gemini_3_5_flash_verbal"] = [gem_map.get(str(u), np.nan) for u in merged["lesion_uid"]]
+    merged["gemini_3_5_flash_lite_verbal"] = [gem_lite_map.get(str(u), np.nan) for u in merged["lesion_uid"]]
 
-    out: dict[str, Any] = {"reference_model_col": ref_col, "model_tags": tags, "cohorts_500": {}, "nested_120_4way": {}}
+    # Exact ACRAL_113 finite-sample CV+ malignant-tail diagnostic (explains 55.7% -> 5.7% drop!)
+    acr_df = merged[merged["anatomical_domain"] == "ACRAL_GLABROUS"]
+    acr_mal_sorted = np.sort(acr_df[acr_df["malignancy_binary"] == 1]["p_mal_ensemble"].to_numpy(dtype=np.float64))
+    acr_ben_sorted = np.sort(acr_df[acr_df["malignancy_binary"] == 0]["p_mal_ensemble"].to_numpy(dtype=np.float64))
+    acral_cvplus_diag = {
+        "n_total": int(len(acr_df)),
+        "n_mal": int(len(acr_mal_sorted)),
+        "n_ben": int(len(acr_ben_sorted)),
+        "n_mal_per_fold": 20,
+        "vovk_k_alpha05": int(math.ceil((20 + 1) * 0.95)),
+        "lowest_3_malignant_p_mal": [float(x) for x in acr_mal_sorted[:3]],
+        "benign_below_min_mal": int(np.sum(acr_ben_sorted <= acr_mal_sorted[0])),
+        "benign_below_2nd_mal": int(np.sum(acr_ben_sorted <= acr_mal_sorted[1])),
+    }
+
+    # Exact canonical paired comparison: DermFM-Zero (0.7794) vs Gemini 3.5 Flash (0.7332) on N=120
+    sub120_d = merged[merged["in_gemini120"]].dropna(subset=["p_mal_dermfm_zero", "gemini_3_5_flash_verbal"])
+    dl_dz_fl = paired_delong_test(
+        sub120_d["malignancy_binary"].to_numpy(dtype=np.int64),
+        sub120_d["gemini_3_5_flash_verbal"].to_numpy(dtype=np.float64),
+        sub120_d["p_mal_dermfm_zero"].to_numpy(dtype=np.float64),
+    )
+
+    out: dict[str, Any] = {
+        "reference_model_col": ref_col,
+        "model_tags": tags,
+        "cohorts_500": {},
+        "nested_120_4way": {},
+        "acral_113_cvplus_tail_diagnostic": acral_cvplus_diag,
+        "canonical_dermfm_vs_gemini_120_delong_p": float(dl_dz_fl["p_value"]),
+    }
     for ck, sub in [
         ("OVERALL_500", merged),
         ("FST_IV_VI_218", merged[merged["fst_stratum"] == "FST_IV_VI"]),
@@ -140,14 +177,15 @@ def main() -> int:
         for c, m in out["cohorts_500"][ck].items():
             cv = m["cvplus_global"]
             print(
-                f"  {c:28s} AUC={m['auroc']:.4f} (P={m['delong_p_vs_ref']:.4f}) uniq={m['n_unique_scores']:3d} "
+                f"  {c:32s} AUC={m['auroc']:.4f} (P={m['delong_p_vs_ref']:.4f}) uniq={m['n_unique_scores']:3d} "
                 f"CV+ sens={100*cv['sensitivity']:.1f}% spec={100*cv['specificity']:.1f}% abst={100*cv['abstention_rate']:.1f}%",
                 flush=True,
             )
 
     sub120 = merged[merged["in_gemini120"]].copy()
-    for c in score_cols + ["gemini_3_5_flash_verbal"]:
-        out["nested_120_4way"][c] = _score_metrics(sub120.dropna(subset=[c]), c, ref_col)
+    for c in score_cols + ["gemini_3_5_flash_verbal", "gemini_3_5_flash_lite_verbal"]:
+        if sub120[c].notna().all():
+            out["nested_120_4way"][c] = _score_metrics(sub120, c, ref_col)
 
     stats = json.loads(PAPER_STATS_PATH.read_text(encoding="utf-8"))
     stats["vlm500_benchmark"] = out

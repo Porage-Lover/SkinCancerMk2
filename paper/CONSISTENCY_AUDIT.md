@@ -6,14 +6,14 @@
 | Section | Words | Limit | Status |
 | :--- | :---: | :---: | :---: |
 | Title | 18 | ≤ 18 | PASS |
-| Abstract | 192 | ≤ 200 | PASS |
-| Main Text (Intro + Results + Discussion) | 3393 | ≤ 4,000 | PASS |
-| — Introduction | 368 | — | — |
-| — Results | 2581 | — | — |
-| — Discussion | 444 | — | — |
+| Abstract | 196 | ≤ 200 | PASS |
+| Main Text (Intro + Results + Discussion) | 3752 | ≤ 4,000 | PASS |
+| — Introduction | 395 | — | — |
+| — Results | 2936 | — | — |
+| — Discussion | 421 | — | — |
 
 ## 2. Automated Numeric Verification (`paper_stats_verified.json`)
-- **Checks evaluated:** 219
+- **Checks evaluated:** 233
 - **Numeric mismatches (`manuscript.md`):** 0
 - **Numeric mismatches (`manuscript.tex`):** 0
 
@@ -25,10 +25,10 @@
 - Garbled copy-edit typos: 0 
 
 ## 4. BibTeX Citation Integrity
-- Unique `\cite{}` keys: 25 | `references.bib` entries: 27 | Missing: 0
+- Unique `\cite{}` keys: 26 | `references.bib` entries: 28 | Missing: 0
 
 ## 5. Publication Figures, PDF & Frozen Artifacts
 - All 4 PDF+PNG figure pairs present: PASS
-- `manuscript.pdf`: PASS (345,994 bytes)
+- `manuscript.pdf`: PASS (354,263 bytes)
 - Frozen weights + retrained MONET MLP present: PASS
 - Study caches (`flash` / `lite`): 120/120, 120/120 (PASS)

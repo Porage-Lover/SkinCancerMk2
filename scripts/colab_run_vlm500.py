@@ -16,8 +16,8 @@ from scipy.special import expit, logsumexp
 
 VERBAL_SYSTEM_PROMPT = (
     "You are a board-certified dermatologist evaluating skin lesion imagery. "
-    "Return JSON with fields: top_diagnosis (str), confidence_pct (0-100), "
-    "biopsy_recommended (bool), and rationale (concise clinical explanation)."
+    "Output ONLY compact raw JSON (no markdown) with keys in this exact order: "
+    "biopsy_recommended (bool), confidence_pct (0-100), top_diagnosis (str), rationale (short)."
 )
 
 LOGPROB_PROMPT_TEMPLATE = (
@@ -81,16 +81,27 @@ def _parse_verbal_json(text: str) -> dict[str, Any]:
             }
         except Exception:
             pass
-    # Conservative fallback parser if JSON is malformed
-    biopsy_fb = bool(re.search(r'"?biopsy_recommended"?\s*[:=]\s*true|\bpositive\b|\bmelanoma\b|\bbcc\b|\bscc\b', text or "", re.I))
-    cm = re.search(r"(\d{1,3})\s*%?", text or "")
+    # Conservative fallback parser if model emitted truncated JSON or markdown
+    bm = re.search(
+        r'"?(?:biopsy[_\s]*recommended)"?\s*\*{0,2}\s*[:=]\s*\*{0,2}\s*(true|false|yes|no)\b',
+        text or "",
+        re.I,
+    )
+    if bm:
+        biopsy_fb = bm.group(1).lower() in ("true", "yes")
+    else:
+        biopsy_fb = bool(re.search(r"\bmelanoma\b|\bbcc\b|\bscc\b|\bbasal cell carcinoma\b|\bsquamous cell carcinoma\b", text or "", re.I))
+    cm = re.search(r'"?(?:confidence(?:[_\s]*(?:pct|percentage))?)"?\s*\*{0,2}\s*[:=]\s*\*{0,2}\s*(\d{1,3})\s*%?', text or "", re.I)
+    if not cm:
+        cm = re.search(r"(\d{1,3})\s*%", text or "")
     conf_fb = float(np.clip(float(cm.group(1)), 50.0, 99.0)) if cm else 50.0
+    dm = re.search(r'"?(?:top[_\s]*diagnosis)"?\s*\*{0,2}\s*[:=]\s*\*{0,2}\s*"?([^\n",}]+)', text or "", re.I)
     return {
-        "top_diagnosis": "unparsed",
+        "top_diagnosis": dm.group(1).strip(" *\"")[:80] if dm else "unparsed",
         "confidence_pct": conf_fb,
         "biopsy_recommended": biopsy_fb,
         "rationale": (text or "")[:300],
-        "parse_ok": False,
+        "parse_ok": bool(bm and cm),
     }
 
 
@@ -140,6 +151,141 @@ def _load_medical_vlm(candidates: list[str], hf_token: Optional[str]):
     raise RuntimeError(f"Failed to load all secondary VLM candidates: {candidates}")
 
 
+def _load_specific_vlm(model_id: str, hf_token: Optional[str]):
+    """Load Qwen2.5-VL, MedGemma (Gemma-3), or Llama-3.2-Vision cleanly on L4 (22 GiB)."""
+    from transformers import AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig
+
+    ml = model_id.lower()
+    if "qwen2.5-vl" in ml:
+        from transformers import Qwen2_5_VLForConditionalGeneration
+
+        processor = AutoProcessor.from_pretrained(model_id, token=hf_token)
+        model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+            model_id, **_vram_kwargs()
+        ).eval()
+        return model, processor
+
+    vram_gb = (
+        torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+        if torch.cuda.is_available()
+        else 0.0
+    )
+    cc_major = (
+        torch.cuda.get_device_capability(0)[0]
+        if torch.cuda.is_available()
+        else 0
+    )
+    has_native_bf16 = cc_major >= 8
+    compute_dt = torch.bfloat16 if has_native_bf16 else torch.float16
+
+    # Llama-3.2-11B-Vision (~22 GiB raw) always uses 4-bit NF4 on <30 GiB GPUs.
+    # MedGemma-4B-IT uses native bf16 on Ampere+/L4/A100, and fp16 (or NF4 if <14 GiB) on T4.
+    if ("llama-3.2" in ml and "11b" in ml and vram_gb < 30.0) or (vram_gb > 0 and vram_gb < 12.0):
+        load_kw: dict[str, Any] = {
+            "quantization_config": BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_use_double_quant=True,
+                bnb_4bit_compute_dtype=compute_dt,
+            ),
+            "device_map": "auto",
+        }
+        print(f"Loading {model_id} in 4-bit NF4 double-quant ({compute_dt} compute, VRAM={vram_gb:.1f} GiB)...", flush=True)
+    elif "medgemma" in ml:
+        # Gemma-3 weights can overflow fp16 activations; use NF4 w/ fp16 on T4 if needed, else bf16 on >=sm_80.
+        if has_native_bf16:
+            load_kw = {"torch_dtype": torch.bfloat16, "device_map": "auto"}
+            print(f"Loading {model_id} in bfloat16 (VRAM={vram_gb:.1f} GiB)...", flush=True)
+        else:
+            load_kw = {
+                "quantization_config": BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_quant_type="nf4",
+                    bnb_4bit_compute_dtype=torch.float16,
+                ),
+                "device_map": "auto",
+            }
+            print(f"Loading {model_id} in 4-bit NF4 (T4 Turing fp16 compute, VRAM={vram_gb:.1f} GiB)...", flush=True)
+    else:
+        load_kw = _vram_kwargs()
+        print(f"Loading {model_id}...", flush=True)
+
+    processor = AutoProcessor.from_pretrained(model_id, token=hf_token)
+    if "mllama" in ml or "llama-3.2" in ml:
+        from transformers import MllamaForConditionalGeneration
+
+        model = MllamaForConditionalGeneration.from_pretrained(
+            model_id, token=hf_token, **load_kw
+        ).eval()
+    else:
+        model = AutoModelForImageTextToText.from_pretrained(
+            model_id, token=hf_token, **load_kw
+        ).eval()
+    return model, processor
+
+
+def _encode_chat_image_inputs(processor: Any, messages: list[dict[str, Any]], rgb: Image.Image, model_id: str, dev: torch.device):
+    """Handle Gemma-3, Mllama (Llama-3.2-Vision), and Qwen2.5-VL processor conventions cleanly."""
+    ml = model_id.lower()
+    is_mllama = "llama-3.2" in ml or "mllama" in ml
+    # Mllama chat templates don't always allow system role alongside image cleanly; merge when present.
+    if is_mllama and messages and messages[0].get("role") == "system":
+        sys_txt = str(messages[0]["content"])
+        merged = []
+        for m in messages[1:]:
+            if m.get("role") == "user" and isinstance(m.get("content"), list):
+                new_c = []
+                prepended = False
+                for part in m["content"]:
+                    if part.get("type") == "text" and not prepended:
+                        new_c.append({"type": "text", "text": sys_txt + "\n\n" + part["text"]})
+                        prepended = True
+                    else:
+                        new_c.append(part)
+                merged.append({"role": "user", "content": new_c})
+            else:
+                merged.append(m)
+        messages = merged
+
+    try:
+        prompt = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    except Exception:
+        # Fallback: flatten system into user text
+        sys_txt = str(messages[0]["content"]) if messages and messages[0].get("role") == "system" else ""
+        user_parts = messages[-1]["content"]
+        if sys_txt and isinstance(user_parts, list):
+            user_parts = [{"type": "text", "text": sys_txt + "\n\n" + p["text"]} if p.get("type") == "text" else p for p in user_parts]
+        prompt = processor.apply_chat_template(
+            [{"role": "user", "content": user_parts}], tokenize=False, add_generation_prompt=True
+        )
+
+    # Gemma-3 / MedGemma and Mllama accept nested [[rgb]] or flat [rgb] depending on transformers version.
+    try:
+        if "medgemma" in ml or "gemma-3" in ml or is_mllama:
+            inputs = processor(text=prompt, images=[[rgb]] if is_mllama else [rgb], return_tensors="pt", padding=True)
+        else:
+            inputs = processor(text=[prompt], images=[rgb], return_tensors="pt", padding=True)
+    except Exception:
+        try:
+            inputs = processor(text=[prompt], images=[[rgb]], return_tensors="pt", padding=True)
+        except Exception:
+            inputs = processor(text=prompt, images=[rgb], return_tensors="pt")
+    return inputs.to(dev)
+
+
+def _model_tag_from_id(model_id: str) -> str:
+    ml = model_id.lower()
+    if "medgemma-4b" in ml:
+        return "medgemma_4b_it"
+    if "llama-3.2-11b-vision" in ml:
+        return "llama_3_2_11b_vision"
+    if "qwen2.5-vl-7b" in ml:
+        return "qwen2_5_vl_7b"
+    if "qwen2.5-vl-3b" in ml:
+        return "qwen2_5_vl_3b_instruct"
+    return re.sub(r"[^a-z0-9]+", "_", ml.split("/")[-1]).strip("_")
+
+
 def _run_model_on_pool(
     tag: str,
     model_id: str,
@@ -148,28 +294,33 @@ def _run_model_on_pool(
     pool_df: pd.DataFrame,
     project_root: Path,
     ckpt_path: Path,
+    limit: Optional[int] = None,
 ) -> pd.DataFrame:
     existing_rows: list[dict[str, Any]] = []
     done_uids: set[str] = set()
-    if ckpt_path.exists():
+    if ckpt_path.exists() and limit is None:
         prev = pd.read_parquet(ckpt_path)
         existing_rows = prev.to_dict(orient="records")
         done_uids = set(prev["lesion_uid"].astype(str))
         print(f"  Resuming {tag} from {len(done_uids)}/{len(pool_df)} cached rows.", flush=True)
 
+    run_df = pool_df.head(limit) if limit is not None else pool_df
     tokenizer = processor.tokenizer if hasattr(processor, "tokenizer") else processor
     dev = next(model.parameters()).device
     t0 = time.monotonic()
 
-    for idx, row in enumerate(pool_df.itertuples(index=False)):
+    for idx, row in enumerate(run_df.itertuples(index=False)):
         uid = str(row.lesion_uid)
         if uid in done_uids:
             continue
         img_path = _resolve_primary_image(row, project_root)
+        max_side = 560 if ("llama-3.2" in model_id.lower() or "mllama" in model_id.lower()) else 768
         with Image.open(img_path) as im:
             rgb = im.convert("RGB")
-            if max(rgb.size) > 768:
-                rgb.thumbnail((768, 768), resample=Image.Resampling.BICUBIC)
+            if max(rgb.size) > max_side:
+                rgb.thumbnail((max_side, max_side), resample=Image.Resampling.BICUBIC)
+            elif max_side == 560 and max(rgb.size) < 560:
+                rgb = rgb.resize((560, 560), resample=Image.Resampling.BICUBIC)
 
         age_s = str(int(row.age)) if pd.notna(row.age) else "unknown"
         sex_s = str(row.sex) if pd.notna(row.sex) else "unknown"
@@ -179,33 +330,33 @@ def _run_model_on_pool(
         # 1. Forced Yes/No -> EXACT continuous first-token log-probability score
         lp_text = LOGPROB_PROMPT_TEMPLATE.format(age=age_s, sex=sex_s, anatomical_site=site_s, modality=mod_s)
         msgs_lp = [{"role": "user", "content": [{"type": "image", "image": rgb}, {"type": "text", "text": lp_text}]}]
-        prompt_lp = processor.apply_chat_template(msgs_lp, tokenize=False, add_generation_prompt=True)
-        inputs_lp = processor(text=[prompt_lp], images=[rgb], return_tensors="pt", padding=True).to(dev)
-        with torch.no_grad():
-            out_lp = model(**inputs_lp)
+        inputs_lp = _encode_chat_image_inputs(processor, msgs_lp, rgb, model_id, dev)
+        with torch.inference_mode():
+            try:
+                out_lp = model(**inputs_lp, use_cache=False, logits_to_keep=1)
+            except TypeError:
+                out_lp = model(**inputs_lp, use_cache=False)
             first_logits = out_lp.logits[0, -1, :]
         p_logprob, lp_yes, lp_no = _extract_yes_no_logprob(first_logits, tokenizer)
+        del out_lp, inputs_lp
+        assert np.isfinite(p_logprob), f"Non-finite p_logprob for {tag} {uid}"
 
         # 2. Structured JSON verbalized confidence (matches Gemini 3.5 Flash prompt verbatim)
         v_user = (
             f"Patient age={age_s}, sex={sex_s}, anatomical_site={site_s}, modality={mod_s}. "
-            "Provide top_diagnosis, confidence_pct (0-100), biopsy_recommended (bool), and rationale."
+            "Output ONLY compact JSON with biopsy_recommended (bool), confidence_pct (0-100), top_diagnosis, rationale."
         )
         msgs_v = [
             {"role": "system", "content": VERBAL_SYSTEM_PROMPT},
             {"role": "user", "content": [{"type": "image", "image": rgb}, {"type": "text", "text": v_user}]},
         ]
-        try:
-            prompt_v = processor.apply_chat_template(msgs_v, tokenize=False, add_generation_prompt=True)
-        except Exception:
-            # Some processors merge system into user role
-            msgs_v_m = [{"role": "user", "content": [{"type": "image", "image": rgb}, {"type": "text", "text": VERBAL_SYSTEM_PROMPT + "\n\n" + v_user}]}]
-            prompt_v = processor.apply_chat_template(msgs_v_m, tokenize=False, add_generation_prompt=True)
-        inputs_v = processor(text=[prompt_v], images=[rgb], return_tensors="pt", padding=True).to(dev)
-        with torch.no_grad():
-            gen_ids = model.generate(**inputs_v, max_new_tokens=192, do_sample=False)
+        inputs_v = _encode_chat_image_inputs(processor, msgs_v, rgb, model_id, dev)
+        gen_max = 48 if ("llama-3.2" in model_id.lower() or "mllama" in model_id.lower()) else 64
+        with torch.inference_mode():
+            gen_ids = model.generate(**inputs_v, max_new_tokens=gen_max, do_sample=False)
         gen_trim = gen_ids[:, inputs_v["input_ids"].shape[1] :]
         raw_txt = processor.batch_decode(gen_trim, skip_special_tokens=True)[0]
+        del gen_ids, gen_trim, inputs_v
         parsed = _parse_verbal_json(raw_txt)
         c = parsed["confidence_pct"] / 100.0
         p_verbal = c if parsed["biopsy_recommended"] else (1.0 - c)
@@ -228,9 +379,11 @@ def _run_model_on_pool(
         )
         done_uids.add(uid)
 
-        if len(existing_rows) % 25 == 0 or len(existing_rows) == len(pool_df):
+        if limit is None and (len(existing_rows) % 25 == 0 or len(existing_rows) == len(pool_df)):
             pd.DataFrame(existing_rows).to_parquet(ckpt_path, index=False)
             print(f"  [{tag}] {len(existing_rows)}/{len(pool_df)} elapsed={time.monotonic()-t0:.1f}s last_p_lp={p_logprob:.3f} last_p_v={p_verbal:.3f}", flush=True)
+        elif limit is not None:
+            print(f"  [SMOKE {tag}] {len(existing_rows)}/{len(run_df)} elapsed={time.monotonic()-t0:.1f}s p_lp={p_logprob:.4f} (y={lp_yes:.2f},n={lp_no:.2f}) p_v={p_verbal:.2f} ok={parsed['parse_ok']} raw={raw_txt[:100]!r}", flush=True)
         if len(existing_rows) % 100 == 0 and torch.cuda.is_available():
             torch.cuda.empty_cache()
 
@@ -238,12 +391,12 @@ def _run_model_on_pool(
 
 
 def parse_args() -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description="Run 2 open-weights multi-vendor VLMs on N=500 pool with exact token logprobs.")
+    ap = argparse.ArgumentParser(description="Run open-weights multi-vendor VLMs on N=500 pool with exact token logprobs.")
     ap.add_argument("--project-root", type=Path, default=Path("."))
     ap.add_argument("--pool-parquet", type=Path, default=Path("data/processed/vlm500_pool.parquet"))
     ap.add_argument("--out-parquet", type=Path, default=Path("data/processed/vlm500_predictions.parquet"))
-    ap.add_argument("--qwen-id", type=str, default="Qwen/Qwen2.5-VL-7B-Instruct")
-    ap.add_argument("--secondary-candidates", nargs="+", default=["google/medgemma-4b-it", "meta-llama/Llama-3.2-11B-Vision-Instruct", "Qwen/Qwen2.5-VL-3B-Instruct"])
+    ap.add_argument("--models", nargs="+", default=["google/medgemma-4b-it", "meta-llama/Llama-3.2-11B-Vision-Instruct"])
+    ap.add_argument("--limit", type=int, default=None, help="Run only first N images (smoke test; skips checkpoint save).")
     ap.add_argument("--dry-run", action="store_true", help="Validate N=500 pool schema, Yes/No logprob helper, and JSON parser locally without GPU.")
     return ap.parse_args()
 
@@ -317,24 +470,33 @@ def main() -> int:
     out_p.parent.mkdir(parents=True, exist_ok=True)
     tmp_dir = out_p.parent
 
-    # 1. Qwen2.5-VL-7B-Instruct (non-Google open frontier VLM)
-    _, q_model, q_proc = _load_qwen_vl(args.qwen_id, device)
-    df_q = _run_model_on_pool("qwen2_5_vl_7b", args.qwen_id, q_model, q_proc, pool_df, root, tmp_dir / "_ckpt_vlm500_qwen.parquet")
-    del q_model, q_proc
-    if device.type == "cuda":
-        torch.cuda.empty_cache()
+    # Run requested models sequentially with per-model checkpointing
+    frames: list[pd.DataFrame] = []
+    for mid in args.models:
+        tag = _model_tag_from_id(mid)
+        print(f"\n=== Running {tag} ({mid}) ===", flush=True)
+        model, proc = _load_specific_vlm(mid, hf_token)
+        ckpt_p = tmp_dir / f"_ckpt_vlm500_{tag}.parquet"
+        df_m = _run_model_on_pool(tag, mid, model, proc, pool_df, root, ckpt_p, limit=args.limit)
+        frames.append(df_m)
+        del model, proc
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
 
-    # 2. MedGemma-4B-IT (medical VLM) with clean fallback
-    sec_id, s_model, s_proc = _load_medical_vlm(args.secondary_candidates, hf_token)
-    sec_tag = "medgemma_4b_it" if "medgemma" in sec_id.lower() else re.sub(r"[^a-z0-9]+", "_", sec_id.lower().split("/")[-1]).strip("_")
-    df_s = _run_model_on_pool(sec_tag, sec_id, s_model, s_proc, pool_df, root, tmp_dir / "_ckpt_vlm500_secondary.parquet")
-    del s_model, s_proc
-    if device.type == "cuda":
-        torch.cuda.empty_cache()
+    if args.limit is not None:
+        print(f"[SMOKE PASS] Completed {len(frames)} model(s) x {args.limit} rows.", flush=True)
+        return 0
 
-    combined = pd.concat([df_q, df_s], ignore_index=True)
+    new_df = pd.concat(frames, ignore_index=True)
+    if out_p.exists():
+        old_df = pd.read_parquet(out_p)
+        new_tags = set(new_df["model_tag"].astype(str))
+        keep_old = old_df[~old_df["model_tag"].astype(str).isin(new_tags)]
+        combined = pd.concat([keep_old, new_df], ignore_index=True)
+    else:
+        combined = new_df
     combined.to_parquet(out_p, index=False)
-    print(f"Saved {out_p} ({len(combined)} rows across tags={combined['model_tag'].unique().tolist()})", flush=True)
+    print(f"Saved {out_p} ({len(combined)} rows across tags={sorted(combined['model_tag'].unique().tolist())})", flush=True)
     return 0
 
 

@@ -262,13 +262,25 @@ def run_online_aci_simulation(
     seed: int = 42,
     rolling_window: int = 50,
     n_traj_points: int = 12,
+    feedback_mode: str = "oracle",
+    audit_rate: float = 0.0,
 ) -> dict[str, Any]:
     """Simulate sequential clinic deployment with Online ACI (Gibbs & Candes, NeurIPS 2021).
 
-    Permutes patient groups across n_perms arrival orders with biopsy feedback delay d.
-    Updates alpha_t on delayed malignant observations only:
-        alpha_{t+1} = clip(alpha_t + gamma * (alpha_fn - err_{t-d}), 0.001, 0.5).
+    feedback_mode:
+      - "oracle": unrealistic upper bound observing pathology on every arriving malignancy.
+      - "naive_selective": pathology observed ONLY when referred == 1 (discharged FNs unobserved).
+      - "ipw_audit": referred lesions observed + random fraction `audit_rate` of LOW_RISK_MONITOR
+        discharges audited with unbiased Horvitz-Thompson (IPW) step on observed malignancies:
+          if y==1 and referred==1: alpha_t += gamma * alpha_fn
+          if y==1 and referred==0 and audited==1: alpha_t -= gamma * (1 - alpha_fn) / audit_rate
+          if y==1 and referred==0 and audited==0: 0
     """
+    if feedback_mode not in ("oracle", "naive_selective", "ipw_audit"):
+        raise ValueError(f"Unsupported feedback_mode={feedback_mode!r}")
+    if feedback_mode == "ipw_audit" and not (0.0 < audit_rate <= 1.0):
+        raise ValueError(f"ipw_audit requires 0 < audit_rate <= 1.0, got {audit_rate}")
+
     # Precompute sorted nonconformity scores per Tier-A stratum
     def _stratum(row: Any) -> str:
         fst = derive_fst_stratum(int(row.fst_clinician) if pd.notna(row.fst_clinician) else None)
@@ -330,6 +342,7 @@ def run_online_aci_simulation(
 
     rng = np.random.default_rng(seed)
     sens_list, spec_list, abst_list, ref_list, alpha_end_list = [], [], [], [], []
+    obs_ref_list, aud_dis_list = [], []
     roll_grid = np.linspace(0.0, 1.0, n_traj_points)
     traj_sens = np.zeros((n_perms, n_traj_points), dtype=np.float64)
     traj_alpha = np.zeros((n_perms, n_traj_points), dtype=np.float64)
@@ -348,15 +361,23 @@ def run_online_aci_simulation(
         y_seq = np.zeros(n_t, dtype=np.int64)
         alpha_seq = np.zeros(n_t, dtype=np.float64)
         err_seq = np.zeros(n_t, dtype=np.float64)
+        aud_seq = np.zeros(n_t, dtype=np.int64)
 
         for t, row_i in enumerate(order):
-            # Apply delayed feedback from t - delay
-            if delay == 0:
-                fb_t = t - 1
-            else:
-                fb_t = t - 1 - delay
+            fb_t = (t - 1) if delay == 0 else (t - 1 - delay)
             if fb_t >= 0 and y_seq[fb_t] == 1:
-                alpha_t = float(np.clip(alpha_t + gamma * (alpha_fn - err_seq[fb_t]), 0.001, 0.5))
+                if feedback_mode == "oracle":
+                    alpha_t = float(np.clip(alpha_t + gamma * (alpha_fn - err_seq[fb_t]), 0.001, 0.5))
+                elif feedback_mode == "naive_selective":
+                    if ref_seq[fb_t] == 1:
+                        # Unobserved discharged FNs leave only correct referrals (err=0)
+                        alpha_t = float(np.clip(alpha_t + gamma * alpha_fn, 0.001, 0.5))
+                elif feedback_mode == "ipw_audit":
+                    if ref_seq[fb_t] == 1:
+                        alpha_t = float(np.clip(alpha_t + gamma * alpha_fn, 0.001, 0.5))
+                    elif aud_seq[fb_t] == 1:
+                        step = -gamma * ((1.0 - alpha_fn) / audit_rate)
+                        alpha_t = float(np.clip(alpha_t + step, 0.001, 0.5))
 
             alpha_seq[t] = alpha_t
             y_val = int(tgt_y[row_i])
@@ -367,9 +388,11 @@ def run_online_aci_simulation(
             in_b = p_val <= q0
             referred = 0 if (in_b and not in_m) else 1
             abstained = 1 if (in_b == in_m) else 0
+            audited = 1 if (feedback_mode == "ipw_audit" and referred == 0 and rng.random() < audit_rate) else 0
             y_seq[t] = y_val
             ref_seq[t] = referred
             abst_seq[t] = abstained
+            aud_seq[t] = audited
             err_seq[t] = 1.0 if (y_val == 1 and referred == 0) else 0.0
 
         s = _summarize_binary_decisions(y_seq, ref_seq, abst_seq)
@@ -378,6 +401,8 @@ def run_online_aci_simulation(
         abst_list.append(s["abstention_rate"])
         ref_list.append(s["referral_burden"])
         alpha_end_list.append(alpha_t)
+        obs_ref_list.append(float(np.sum(ref_seq == 1)))
+        aud_dis_list.append(float(np.sum(aud_seq == 1)))
 
         # Rolling malignant sensitivity trajectory sampled on normalized clinic progress [0, 1]
         mal_positions = np.flatnonzero(y_seq == 1)
@@ -412,6 +437,8 @@ def run_online_aci_simulation(
 
     return {
         "n_target": int(n_t),
+        "feedback_mode": feedback_mode,
+        "audit_rate": float(audit_rate),
         "gamma": float(gamma),
         "delay": int(delay),
         "n_perms": int(n_perms),
@@ -425,5 +452,7 @@ def run_online_aci_simulation(
         "referral_sd": _ms(ref_list)[1],
         "final_alpha_mean": _ms(alpha_end_list)[0],
         "final_alpha_sd": _ms(alpha_end_list)[1],
+        "n_referred_observed_mean": _ms(obs_ref_list)[0],
+        "n_discharges_audited_mean": _ms(aud_dis_list)[0],
         "rolling_trajectory": traj_out,
     }

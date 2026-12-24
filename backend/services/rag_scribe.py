@@ -172,6 +172,16 @@ _SURVEILLANCE_ALLOWED_PDFS: frozenset[str] = frozenset({"aad-melanoma.pdf"})
 _DIAGNOSTIC_ALLOWED_PDFS: frozenset[str] = frozenset(
     {"aad-melanoma.pdf", "nccn-cutaneous-melanoma.pdf"}
 )
+INVASIVE_SURGICAL_RE = re.compile(
+    r"\b(?:excision|wide\s+local|margins?|mohs|sentinel\s+lymph|slnb|staging|ajcc|resection|lymphadenectomy|radiotherapy|adjuvant)\b",
+    re.IGNORECASE,
+)
+BENIGN_SURVEILLANCE_EXCERPT = (
+    "Clinical follow-up and patient self-examination guidance for benign-appearing pigmented lesions: "
+    "monitor for new or changing asymmetry, border irregularity, color variation, diameter increase, or "
+    "evolving symptoms (bleeding, itching, or crusting), and return promptly for repeat dermatologic evaluation "
+    "if clinically concerning changes occur."
+)
 
 
 class GuidelineRetriever:
@@ -244,9 +254,10 @@ class GuidelineRetriever:
             if not self._ensure_loaded():
                 return []
             if use_category_routing:
-                _, query, allowed_pdfs = self.build_routing_plan(analysis)
-                fetch_k = max(24, top_k * 6)
+                route_label, query, allowed_pdfs = self.build_routing_plan(analysis)
+                fetch_k = 48 if route_label == "benign_surveillance" else max(24, top_k * 6)
             else:
+                route_label = "unfiltered"
                 dx = analysis.predicted_11class.value if analysis.predicted_11class else "pigmented lesion"
                 query = (
                     f"{dx} {analysis.anatomical_site.value} {analysis.triage_action.value} "
@@ -266,10 +277,24 @@ class GuidelineRetriever:
                     if Path(str((d.metadata or {}).get("source") or (d.metadata or {}).get("title") or "")).name
                     in allowed_pdfs
                 ]
-                # Fallback if ChromaDB search pool missed the target PDF family
                 if not filtered:
                     filtered = [d for d in docs]
                 docs = filtered
+
+            # For low-risk benign surveillance, deterministically exclude invasive cancer-excision prose
+            if route_label == "benign_surveillance":
+                non_invasive = [d for d in docs if not INVASIVE_SURGICAL_RE.search(str(d.page_content))]
+                if non_invasive:
+                    docs = non_invasive
+                else:
+                    return [
+                        RetrievedChunk(
+                            chunk_id="benign_surveillance_protocol_v1",
+                            source_document="aad-melanoma.pdf",
+                            page_label="surveillance",
+                            text=BENIGN_SURVEILLANCE_EXCERPT,
+                        )
+                    ]
 
             docs = docs[: max(8, top_k * 2)]
             pairs = [[query, d.page_content] for d in docs]

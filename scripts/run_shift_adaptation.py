@@ -53,22 +53,42 @@ def main() -> int:
         )
 
     aci_results: dict[str, Any] = {}
+    aci_feedback_results: dict[str, Any] = {}
     for name, tdf in targets.items():
         aci_results[name] = {}
         for delay in (0, 10, 25):
             for gamma in (0.005, 0.01, 0.02):
                 key = f"d{delay}_g{gamma}"
                 res = run_online_aci_simulation(
-                    tier_a_cal, tdf, alpha_fn=0.05, alpha_fp=0.15, gamma=gamma, delay=delay, n_perms=20, seed=42
+                    tier_a_cal, tdf, alpha_fn=0.05, alpha_fp=0.15, gamma=gamma, delay=delay,
+                    n_perms=20, seed=42, feedback_mode="oracle",
                 )
                 aci_results[name][key] = res
-        primary = aci_results[name]["d10_g0.01"]
-        d0 = aci_results[name]["d0_g0.01"]
+
+        # Clinical selective-labeling regimes at primary clinic setting (d=10, gamma=0.01)
+        fb_dict: dict[str, Any] = {
+            "oracle": aci_results[name]["d10_g0.01"],
+            "naive_selective": run_online_aci_simulation(
+                tier_a_cal, tdf, alpha_fn=0.05, alpha_fp=0.15, gamma=0.01, delay=10,
+                n_perms=20, seed=42, feedback_mode="naive_selective",
+            ),
+        }
+        for ar in (0.05, 0.10, 0.20):
+            fb_dict[f"ipw_audit_{int(round(ar * 100))}pct"] = run_online_aci_simulation(
+                tier_a_cal, tdf, alpha_fn=0.05, alpha_fp=0.15, gamma=0.01, delay=10,
+                n_perms=20, seed=42, feedback_mode="ipw_audit", audit_rate=ar,
+            )
+        aci_feedback_results[name] = fb_dict
+
+        o = fb_dict["oracle"]
+        nv = fb_dict["naive_selective"]
+        ip10 = fb_dict["ipw_audit_10pct"]
+        ip20 = fb_dict["ipw_audit_20pct"]
         print(
-            f"  [ACI] {name:14s} d=0,g=0.01: sens={100*d0['sensitivity_mean']:.2f}±{100*d0['sensitivity_sd']:.2f}% "
-            f"spec={100*d0['specificity_mean']:.2f}% abst={100*d0['abstention_mean']:.1f}% | "
-            f"d=10,g=0.01: sens={100*primary['sensitivity_mean']:.2f}±{100*primary['sensitivity_sd']:.2f}% "
-            f"spec={100*primary['specificity_mean']:.2f}% abst={100*primary['abstention_mean']:.1f}%",
+            f"  [ACI] {name:14s} oracle={100*o['sensitivity_mean']:.2f}%/{100*o['specificity_mean']:.2f}% "
+            f"| naive={100*nv['sensitivity_mean']:.2f}%/{100*nv['specificity_mean']:.2f}% (a={nv['final_alpha_mean']:.3f}) "
+            f"| IPW10%={100*ip10['sensitivity_mean']:.2f}%/{100*ip10['specificity_mean']:.2f}% (aud={ip10['n_discharges_audited_mean']:.1f}) "
+            f"| IPW20%={100*ip20['sensitivity_mean']:.2f}%/{100*ip20['specificity_mean']:.2f}% (aud={ip20['n_discharges_audited_mean']:.1f})",
             flush=True,
         )
 
@@ -79,6 +99,7 @@ def main() -> int:
         "alpha_fp": 0.15,
         "wcp_by_target": wcp_results,
         "online_aci_by_target": aci_results,
+        "online_aci_feedback_regimes": aci_feedback_results,
         "recommended_aci_setting": "d10_g0.01",
     }
     PAPER_STATS_PATH.write_text(json.dumps(stats, indent=2), encoding="utf-8")
