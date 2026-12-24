@@ -78,6 +78,7 @@ def _parse_verbal_json(text: str) -> dict[str, Any]:
                 "biopsy_recommended": biopsy,
                 "rationale": str(d.get("rationale", ""))[:400],
                 "parse_ok": True,
+                "native_json_ok": True,
             }
         except Exception:
             pass
@@ -102,6 +103,7 @@ def _parse_verbal_json(text: str) -> dict[str, Any]:
         "biopsy_recommended": biopsy_fb,
         "rationale": (text or "")[:300],
         "parse_ok": bool(bm and cm),
+        "native_json_ok": False,
     }
 
 
@@ -360,9 +362,15 @@ def _run_model_on_pool(
             {"role": "user", "content": [{"type": "image", "image": rgb}, {"type": "text", "text": v_user}]},
         ]
         inputs_v = _encode_chat_image_inputs(processor, msgs_v, rgb, model_id, dev)
-        gen_max = 48 if ("llama-3.2" in model_id.lower() or "mllama" in model_id.lower()) else (96 if "medgemma" in model_id.lower() else 64)
+        gen_max = 48 if ("llama-3.2" in model_id.lower() or "mllama" in model_id.lower()) else (160 if "medgemma" in model_id.lower() else 64)
         with torch.inference_mode():
-            gen_ids = model.generate(**inputs_v, max_new_tokens=gen_max, do_sample=False)
+            if "medgemma" in model_id.lower():
+                try:
+                    gen_ids = model.generate(**inputs_v, max_new_tokens=gen_max, do_sample=False, stop_strings=["}"], tokenizer=tokenizer)
+                except TypeError:
+                    gen_ids = model.generate(**inputs_v, max_new_tokens=gen_max, do_sample=False)
+            else:
+                gen_ids = model.generate(**inputs_v, max_new_tokens=gen_max, do_sample=False)
         gen_trim = gen_ids[:, inputs_v["input_ids"].shape[1] :]
         raw_txt = processor.batch_decode(gen_trim, skip_special_tokens=True)[0]
         del gen_ids, gen_trim, inputs_v
@@ -383,6 +391,7 @@ def _run_model_on_pool(
                 "biopsy_recommended": bool(parsed["biopsy_recommended"]),
                 "top_diagnosis": parsed["top_diagnosis"],
                 "parse_ok": bool(parsed["parse_ok"]),
+                "native_json_ok": bool(parsed["native_json_ok"]),
                 "rationale": parsed["rationale"],
             }
         )
@@ -390,9 +399,9 @@ def _run_model_on_pool(
 
         if limit is None and (len(existing_rows) % 25 == 0 or len(existing_rows) == len(pool_df)):
             pd.DataFrame(existing_rows).to_parquet(ckpt_path, index=False)
-            print(f"  [{tag}] {len(existing_rows)}/{len(pool_df)} elapsed={time.monotonic()-t0:.1f}s last_p_lp={p_logprob:.3f} last_p_v={p_verbal:.3f}", flush=True)
+            print(f"  [{tag}] {len(existing_rows)}/{len(pool_df)} elapsed={time.monotonic()-t0:.1f}s last_p_lp={p_logprob:.3f} last_p_v={p_verbal:.3f} native_json={parsed['native_json_ok']}", flush=True)
         elif limit is not None:
-            print(f"  [SMOKE {tag}] {len(existing_rows)}/{len(run_df)} elapsed={time.monotonic()-t0:.1f}s p_lp={p_logprob:.4f} (y={lp_yes:.2f},n={lp_no:.2f}) p_v={p_verbal:.2f} ok={parsed['parse_ok']} raw={raw_txt[:100]!r}", flush=True)
+            print(f"  [SMOKE {tag}] {len(existing_rows)}/{len(run_df)} elapsed={time.monotonic()-t0:.1f}s p_lp={p_logprob:.4f} (y={lp_yes:.2f},n={lp_no:.2f}) p_v={p_verbal:.2f} ok={parsed['parse_ok']} native_json={parsed['native_json_ok']} len={len(raw_txt)} raw={raw_txt!r}", flush=True)
         if len(existing_rows) % 100 == 0 and torch.cuda.is_available():
             torch.cuda.empty_cache()
 
@@ -485,7 +494,12 @@ def main() -> int:
         tag = _model_tag_from_id(mid)
         print(f"\n=== Running {tag} ({mid}) ===", flush=True)
         model, proc = _load_specific_vlm(mid, hf_token)
-        ckpt_p = tmp_dir / f"_ckpt_vlm500_{tag}.parquet"
+        ckpt_name = (
+            f"_ckpt_vlm500_{tag}.parquet"
+            if out_p.stem == "vlm500_predictions"
+            else f"_ckpt_{out_p.stem}_{tag}.parquet"
+        )
+        ckpt_p = tmp_dir / ckpt_name
         df_m = _run_model_on_pool(tag, mid, model, proc, pool_df, root, ckpt_p, limit=args.limit)
         frames.append(df_m)
         del model, proc

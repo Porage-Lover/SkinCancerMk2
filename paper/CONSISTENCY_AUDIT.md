@@ -6,14 +6,14 @@
 | Section | Words | Limit | Status |
 | :--- | :---: | :---: | :---: |
 | Title | 14 | ≤ 18 | PASS |
-| Abstract | 190 | ≤ 200 | PASS |
-| Main Text (Intro + Results + Discussion) | 3963 | ≤ 4,000 | PASS |
+| Abstract | 185 | ≤ 200 | PASS |
+| Main Text (Intro + Results + Discussion) | 3870 | ≤ 4,000 | PASS |
 | — Introduction | 403 | — | — |
-| — Results | 3129 | — | — |
-| — Discussion | 431 | — | — |
+| — Results | 3052 | — | — |
+| — Discussion | 415 | — | — |
 
 ## 2. Automated Numeric Verification (`paper_stats_verified.json`)
-- **Checks evaluated:** 252
+- **Checks evaluated:** 256
 - **Numeric mismatches (`manuscript.md`):** 0
 - **Numeric mismatches (`manuscript.tex`):** 0
 
@@ -29,7 +29,7 @@
 
 ## 5. Publication Figures, PDF & Frozen Artifacts
 - All 4 PDF+PNG figure pairs present: PASS
-- `manuscript.pdf`: PASS (360,563 bytes)
+- `manuscript.pdf`: PASS (359,850 bytes)
 - PDF text extraction (CITL signs & headline ACI): PASS
 - Frozen weights + retrained MONET MLP present: PASS
 - Study caches (`flash` / `lite`): 120/120, 120/120 (PASS)

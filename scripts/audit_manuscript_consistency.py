@@ -297,6 +297,10 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("v500_acr_q3_vb_auc", f"{c500['ACRAL_113']['qwen2_5_vl_3b_instruct_verbal']['auroc']:.4f}"),
         ("v500_mg_acr_binom_sd", f"{100*vm['medgemma_acral_cvplus_diagnostic']['theoretical_binomial_sd_alpha05']:.2f}%"),
         ("v500_mg_acr_binom_p", f"{vm['medgemma_acral_cvplus_diagnostic']['one_sided_binomial_p_gt_005']:.4f}"),
+        ("v500_mg_bf16_lp_sp", f"{vm['medgemma_bf16_vs_nf4_audit']['overall_lp_spearman_r']:.3f}"),
+        ("v500_mg_bf16_vb_sp", f"{vm['medgemma_bf16_vs_nf4_audit']['overall_vb_spearman_r']:.3f}"),
+        ("v500_mg_nf4_lp_auc", f"{vm['medgemma_bf16_vs_nf4_audit']['overall_lp_auroc_nf4']:.4f}"),
+        ("v500_mg_nf4_vb_auc", f"{vm['medgemma_bf16_vs_nf4_audit']['overall_vb_auroc_nf4']:.4f}"),
     ])
 
     # Phase 4: Category-routed RAG v2 & MedSAM 869/877
@@ -379,6 +383,7 @@ def main() -> int:
         "parquet", "v2_dermfm_zero", "rag_scribe", "src_key_padding_mask",
         "_prep_image_fast", "np.quantile", "localhost:11434", "ARM1_", "ARM2_", "ARM3_", "ARM4_",
         "IEC_OSF_PROTOCOL", "DECIDE-AI", "analyze_mrmc_study",
+        "GPU nodes were unavailable", "Turing compute",
     ]
     md_main = "\n".join([abstract_txt, intro_txt, results_txt, disc_txt])
     tex_main = _extract_tex_between(tex_text, r"\\begin\{abstract\}", r"\\end\{abstract\}") + "\n" + _extract_tex_between(tex_text, r"\\section\{Introduction\}", r"\\section\{Methods\}")

@@ -346,13 +346,13 @@ def generate_fig3_vlm_fair_benchmark(stats: dict) -> None:
     # Panel b: Token-Logprob vs Verbalized Conformal Efficiency Ablation (5-fold CV+ on N=500)
     ax_b = axes[1]
     ab_items = [
-        ("Ens.\n(500)", "p_mal_ensemble", OI["blue"]),
-        ("MG\nlp\n(138)", "medgemma_4b_it_logprob", OI["orange"]),
-        ("MG\nvb\n(8)", "medgemma_4b_it_verbal", OI["purple"]),
-        ("Q7B\nlp\n(195)", "qwen2_5_vl_7b_logprob", OI["vermilion"]),
-        ("Q7B\nvb\n(10)", "qwen2_5_vl_7b_verbal", "#F0A830"),
-        ("Q3B\nlp\n(324)", "qwen2_5_vl_3b_instruct_logprob", OI["green"]),
-        ("Q3B\nvb\n(10)", "qwen2_5_vl_3b_instruct_verbal", OI["light_gray"]),
+        (f"Ens.\n({ov5['p_mal_ensemble']['n_unique_scores']})", "p_mal_ensemble", OI["blue"]),
+        (f"MG\nlp\n({ov5['medgemma_4b_it_logprob']['n_unique_scores']})", "medgemma_4b_it_logprob", OI["orange"]),
+        (f"MG\nvb\n({ov5['medgemma_4b_it_verbal']['n_unique_scores']})", "medgemma_4b_it_verbal", OI["purple"]),
+        (f"Q7B\nlp\n({ov5['qwen2_5_vl_7b_logprob']['n_unique_scores']})", "qwen2_5_vl_7b_logprob", OI["vermilion"]),
+        (f"Q7B\nvb\n({ov5['qwen2_5_vl_7b_verbal']['n_unique_scores']})", "qwen2_5_vl_7b_verbal", "#F0A830"),
+        (f"Q3B\nlp\n({ov5['qwen2_5_vl_3b_instruct_logprob']['n_unique_scores']})", "qwen2_5_vl_3b_instruct_logprob", OI["green"]),
+        (f"Q3B\nvb\n({ov5['qwen2_5_vl_3b_instruct_verbal']['n_unique_scores']})", "qwen2_5_vl_3b_instruct_verbal", OI["light_gray"]),
     ]
     xb = np.arange(len(ab_items))
     abst_v = [100.0 * ov5[k]["cvplus_global"]["abstention_rate"] for _, k, _ in ab_items]

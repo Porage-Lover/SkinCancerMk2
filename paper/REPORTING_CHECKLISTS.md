@@ -9,7 +9,7 @@ Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/Skin
 | Item | Domain / Requirement | Location in Manuscript | Status |
 | :--- | :--- | :--- | :---: |
 | 1 | Title identifies conformal shift adaptation, multi-vendor audit & target cohorts | Title | Complete |
-| 2 | Concise Abstract with unclipped IPW-ACI, MedGemma/Qwen VLM-500 & RAG limits | Abstract | Complete |
+| 2 | Concise Abstract with FST IV–VI limits, unclipped IPW-ACI & bf16 MedGemma | Abstract | Complete |
 | 3a | Background & clinical rationale (dark skin, selective labeling, VLM ties) | Introduction | Complete |
 | 3b | Intended clinical role, setting & specialist vs. primary-care scope | Introduction; Discussion | Complete |
 | 3c | Objectives & safety-audit scope | Introduction; Results | Complete |
@@ -36,10 +36,10 @@ Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/Skin
 | 20a | Overall & subgroup diagnostic performance verbatim | Results (s2–s5); Tables 1–2 | Complete |
 | 20b | Calibration curves, slope, CITL, O:E, Brier, ECE (no Hosmer-Lemeshow) | Results (s2); Table 1a; Fig. 2d | Complete |
 | 21 | Ensemble-aligned DCA (specialist 10%–50% vs. primary-care 2% & Bayes) | Results (s4); Discussion; Fig. 2d | Complete |
-| 22 | Multi-vendor VLM-500 (complete Table 2 rows; NF4 & ≤7B limitations flagged) | Results (s5); Table 2; Fig. 3 | Complete |
+| 22 | Multi-vendor VLM-500 (complete Table 2; native bf16 MedGemma + NF4 audit) | Results (s5); Table 2; Fig. 3 | Complete |
 | 23 | Module audits (MedSAM feedback, quarantined MONET, checklists, FAISS, RAG) | Results (s6–s7); Fig. 4 | Complete |
 | 24 | Prospective clinician validation scope boundary as future work | Discussion (Limitations) | Complete |
-| 25 | Interpretation of selective labeling, clipping bias, finite-horizon & acral CV+ tail | Results (s3, s5); Discussion | Complete |
+| 25 | Interpretation of 190:1 step asymmetry, ESS collapse & acral CV+ tail | Results (s3, s5); Discussion | Complete |
 | 26 | Limitations (retrospective bias, DDI III–IV, benign PDF gap, licensing) | Discussion | Complete |
 | 27 | Clinical deployment requirements (IPW audits, token logits, site data) | Discussion | Complete |
 
@@ -65,7 +65,7 @@ Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/Skin
 | Item | Requirement | Location in Manuscript | Status |
 | :--- | :--- | :--- | :---: |
 | Model identities & versions | `MedGemma-4B-IT`, `Qwen2.5-VL-7B-Instruct`, `Qwen2.5-VL-3B-Instruct`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `llama3.1` (8B) | Results (s5, s7); Table 2; Methods | Complete |
-| Continuous vs. verbalized scores | Exact token log-odds (`500`/`498` distinct) vs. verbalized integer ties (`8`/`10` unique) | Results (s5); Table 2; Fig. 3a–b | Complete |
+| Continuous vs. verbalized scores | Exact token log-odds (`500`/`498` distinct) vs. verbalized ties (`5`/`10` unique) & bf16 vs. NF4 audit | Results (s5); Table 2; Fig. 3a–b | Complete |
 | Symmetric conformal VLM | Identical 5-fold CV+ across `N=500`, `FST IV–VI (218)`, `Acral (113)` & nested `120` | Results (s5); Table 2; Fig. 3 | Complete |
 | Retrieval relevance & safety | Unfiltered vs. category-routed `Q→G` (`0.0%` bleed) & stopgap benign kw filter | Results (s7); Fig. 4c | Complete |
 | Hallucination & grounding audit | Live 120-case Llama 3.1 audit: schema, numeric & verbatim substring failure | Results (s7); Fig. 4c | Complete |
