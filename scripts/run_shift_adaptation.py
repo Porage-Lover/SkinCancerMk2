@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from backend.core.schemas import AnatomicalDomain, TIER_B_LODO_DATASETS, derive_fst_stratum
+from backend.services.shift_conformal import evaluate_wcp_on_target, run_online_aci_simulation
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
+PAPER_STATS_PATH = PROCESSED_DIR / "paper_stats_verified.json"
+
+
+def main() -> int:
+    df = pd.read_parquet(PROCESSED_DIR / "predictions_dermfm_zero.parquet")
+    bp = df[
+        (df["biopsy_proven"] == True)  # noqa: E712
+        & (df["anatomical_domain"] != AnatomicalDomain.OUT_OF_SCOPE_NAIL_MUCOSAL.value)
+    ].copy()
+    bp["fst_stratum"] = [
+        derive_fst_stratum(int(v) if pd.notna(v) else None).value for v in bp["fst_clinician"]
+    ]
+    tier_a_cal = bp[
+        (~bp["source_dataset"].str.lower().isin(TIER_B_LODO_DATASETS)) & (bp["split"] == "cal")
+    ].reset_index(drop=True)
+    tier_b_all = bp[bp["source_dataset"].str.lower().isin(TIER_B_LODO_DATASETS)].reset_index(drop=True)
+
+    targets: dict[str, pd.DataFrame] = {
+        "TIER_B_POOLED": tier_b_all,
+        "MRA_MIDAS": tier_b_all[tier_b_all["source_dataset"] == "mra_midas"].reset_index(drop=True),
+        "DDI": tier_b_all[tier_b_all["source_dataset"] == "ddi"].reset_index(drop=True),
+        "DDI2": tier_b_all[tier_b_all["source_dataset"] == "ddi2"].reset_index(drop=True),
+        "FST_IV_VI": tier_b_all[tier_b_all["fst_stratum"] == "FST_IV_VI"].reset_index(drop=True),
+    }
+
+    print(f"=== Phase 1: Label-Free WCP & Online ACI (Tier-A cal n={len(tier_a_cal)}) ===", flush=True)
+    wcp_results: dict[str, Any] = {}
+    for name, tdf in targets.items():
+        res = evaluate_wcp_on_target(tier_a_cal, tdf, alpha_fn=0.05, alpha_fp=0.15, n_splits=5, seed=42)
+        wcp_results[name] = res
+        uw = res["unweighted_zero_shot"]
+        wc = res["wcp_label_free"]
+        print(
+            f"  [WCP] {name:14s} (n={res['n_target']:4d}) dom_AUC={res['domain_clf_auroc']:.3f} "
+            f"ESS={res['ess_source_all']:.0f} ({100*res['ess_ratio_all']:.1f}%) | "
+            f"UW sens={100*uw['sensitivity']:.2f}% spec={100*uw['specificity']:.2f}% abst={100*uw['abstention_rate']:.1f}% | "
+            f"WCP sens={100*wc['sensitivity']:.2f}% spec={100*wc['specificity']:.2f}% abst={100*wc['abstention_rate']:.1f}%",
+            flush=True,
+        )
+
+    aci_results: dict[str, Any] = {}
+    for name, tdf in targets.items():
+        aci_results[name] = {}
+        for delay in (0, 10, 25):
+            for gamma in (0.005, 0.01, 0.02):
+                key = f"d{delay}_g{gamma}"
+                res = run_online_aci_simulation(
+                    tier_a_cal, tdf, alpha_fn=0.05, alpha_fp=0.15, gamma=gamma, delay=delay, n_perms=20, seed=42
+                )
+                aci_results[name][key] = res
+        primary = aci_results[name]["d10_g0.01"]
+        d0 = aci_results[name]["d0_g0.01"]
+        print(
+            f"  [ACI] {name:14s} d=0,g=0.01: sens={100*d0['sensitivity_mean']:.2f}±{100*d0['sensitivity_sd']:.2f}% "
+            f"spec={100*d0['specificity_mean']:.2f}% abst={100*d0['abstention_mean']:.1f}% | "
+            f"d=10,g=0.01: sens={100*primary['sensitivity_mean']:.2f}±{100*primary['sensitivity_sd']:.2f}% "
+            f"spec={100*primary['specificity_mean']:.2f}% abst={100*primary['abstention_mean']:.1f}%",
+            flush=True,
+        )
+
+    stats = json.loads(PAPER_STATS_PATH.read_text(encoding="utf-8"))
+    stats["shift_conformal_adaptation"] = {
+        "n_tier_a_cal": int(len(tier_a_cal)),
+        "alpha_fn": 0.05,
+        "alpha_fp": 0.15,
+        "wcp_by_target": wcp_results,
+        "online_aci_by_target": aci_results,
+        "recommended_aci_setting": "d10_g0.01",
+    }
+    PAPER_STATS_PATH.write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    print(f"Saved shift_conformal_adaptation to {PAPER_STATS_PATH.name}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

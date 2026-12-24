@@ -22,8 +22,10 @@ from backend.models.concept_head import (
 )
 from backend.models.dual_stream import DualViewFusionNet, compute_dual_stream_loss
 from backend.models.qc_artifact_gate import (
+    MONET_ARTIFACT_NAMES,
     QCArtifactMLP,
     evaluate_qc_gate,
+    extract_monet_targets,
 )
 
 
@@ -306,3 +308,61 @@ def test_dual_view_fusion_net_masked_pooling_modality_dropout_and_temperature():
     )
     assert torch.isfinite(out_missing["z_joint"]).all()
     assert torch.isfinite(out_missing["logits_mal"]).all()
+
+
+def test_monet_key_aliases_extract_milk10k_and_ddi2_extended_keys():
+    milk_json = {
+        "ulceration_crust": 0.1,
+        "hair": 0.2,
+        "vasculature_vessels": 0.3,
+        "erythema": 0.4,
+        "pigmentation": 0.5,
+        "gel_water_drop_fluid_dermoscopy_liquid": 0.85,
+        "skin_markings_pen_ink_purple_pen": 0.72,
+    }
+    target, mask, ruler = extract_monet_targets(milk_json)
+    assert mask.shape == (7,)
+    assert np.allclose(mask, np.ones(7))
+    assert target[MONET_ARTIFACT_NAMES.index("gel_water_drop")] == pytest.approx(0.85)
+    assert target[MONET_ARTIFACT_NAMES.index("pen_ink")] == pytest.approx(0.72)
+    assert ruler == pytest.approx(0.0)
+
+    ddi2_json = {"skin_markings_pen_ink_purple_pen": 0.9, "ruler": 1.0}
+    t2, m2, r2 = extract_monet_targets(ddi2_json)
+    assert float(m2.sum()) == 1.0
+    assert m2[MONET_ARTIFACT_NAMES.index("pen_ink")] == pytest.approx(1.0)
+    assert t2[MONET_ARTIFACT_NAMES.index("pen_ink")] == pytest.approx(0.9)
+    assert r2 == pytest.approx(1.0)
+
+
+def test_monet_qc_mlp_quarantined_to_dermoscopy_and_paired():
+    sharp_rgb = np.random.default_rng(19).integers(20, 235, size=(256, 256, 3), dtype=np.uint8)
+    yy, xx = np.mgrid[0:256, 0:256]
+    valid_mask = ((xx - 128) ** 2 + (yy - 128) ** 2) <= (50**2)
+    mlp = QCArtifactMLP(embed_dim=16).eval()
+    # Bias all outputs high so any un-gated call triggers SHORTCUT_ARTIFACT_WARNING
+    with torch.no_grad():
+        for p in mlp.net[-1].parameters():
+            p.fill_(5.0)
+    emb = torch.zeros(1, 16)
+
+    res_clin = evaluate_qc_gate(
+        image_rgb=sharp_rgb,
+        modality=Modality.CLINICAL,
+        precomputed_mask=valid_mask,
+        qc_mlp=mlp,
+        img_emb=emb,
+    )
+    assert res_clin.status == QCStatus.PASS
+    assert res_clin.q_art is None
+    assert res_clin.flagged_artifacts == []
+
+    res_derm = evaluate_qc_gate(
+        image_rgb=sharp_rgb,
+        modality=Modality.DERMOSCOPIC,
+        precomputed_mask=valid_mask,
+        qc_mlp=mlp,
+        img_emb=emb,
+    )
+    assert res_derm.status == QCStatus.SHORTCUT_ARTIFACT_WARNING
+    assert res_derm.q_art is not None and res_derm.q_art > 0.9

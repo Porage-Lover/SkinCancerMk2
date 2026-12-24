@@ -161,6 +161,19 @@ def build_deterministic_fallback_report(
     )
 
 
+GUIDELINE_SOURCE_FAMILIES: dict[str, frozenset[str]] = {
+    "mel": frozenset({"aad-melanoma.pdf", "nccn-cutaneous-melanoma.pdf"}),
+    "bcc": frozenset({"aad-basal.pdf", "nccn-basal.pdf"}),
+    "sccka": frozenset({"aad-carcinoma.pdf", "nccn-squamous.pdf"}),
+    "akiec": frozenset({"aad-carcinoma.pdf", "nccn-squamous.pdf"}),
+}
+
+_SURVEILLANCE_ALLOWED_PDFS: frozenset[str] = frozenset({"aad-melanoma.pdf"})
+_DIAGNOSTIC_ALLOWED_PDFS: frozenset[str] = frozenset(
+    {"aad-melanoma.pdf", "nccn-cutaneous-melanoma.pdf"}
+)
+
+
 class GuidelineRetriever:
     """Lazy ChromaDB + BGE-M3 + BGE-Reranker retriever returning top-k guideline chunks."""
 
@@ -193,18 +206,72 @@ class GuidelineRetriever:
             )
         return True
 
-    def retrieve(self, analysis: AnalyzeResponse, top_k: int = 4) -> list[RetrievedChunk]:
+    @staticmethod
+    def build_routing_plan(analysis: AnalyzeResponse) -> tuple[str, str, Optional[frozenset[str]]]:
+        """Return (route_label, query_text, allowed_source_pdfs) for deterministic category routing."""
+        dx = analysis.predicted_11class.value if analysis.predicted_11class else "pigmented lesion"
+        site = analysis.anatomical_site.value
+        action = analysis.triage_action.value
+
+        if action == "LOW_RISK_MONITOR" and dx not in GUIDELINE_SOURCE_FAMILIES:
+            return (
+                "benign_surveillance",
+                (
+                    f"benign {dx} {site} clinical monitoring follow-up surveillance "
+                    "self-examination atypical features return precautions biopsy criteria"
+                ),
+                _SURVEILLANCE_ALLOWED_PDFS,
+            )
+        if dx in GUIDELINE_SOURCE_FAMILIES:
+            return (
+                f"cancer_{dx}",
+                f"{dx} {site} {action} biopsy excision margin guideline management",
+                GUIDELINE_SOURCE_FAMILIES[dx],
+            )
+        return (
+            "diagnostic_evaluation",
+            f"suspicious {dx} {site} {action} diagnostic biopsy pigmented lesion evaluation",
+            _DIAGNOSTIC_ALLOWED_PDFS,
+        )
+
+    def retrieve(
+        self,
+        analysis: AnalyzeResponse,
+        top_k: int = 4,
+        use_category_routing: bool = True,
+    ) -> list[RetrievedChunk]:
         try:
             if not self._ensure_loaded():
                 return []
-            dx = analysis.predicted_11class.value if analysis.predicted_11class else "pigmented lesion"
-            query = (
-                f"{dx} {analysis.anatomical_site.value} {analysis.triage_action.value} "
-                "biopsy excision margin guideline management"
-            )
-            docs = self._db.similarity_search(query, k=max(8, top_k * 2))
+            if use_category_routing:
+                _, query, allowed_pdfs = self.build_routing_plan(analysis)
+                fetch_k = max(24, top_k * 6)
+            else:
+                dx = analysis.predicted_11class.value if analysis.predicted_11class else "pigmented lesion"
+                query = (
+                    f"{dx} {analysis.anatomical_site.value} {analysis.triage_action.value} "
+                    "biopsy excision margin guideline management"
+                )
+                allowed_pdfs = None
+                fetch_k = max(8, top_k * 2)
+
+            docs = self._db.similarity_search(query, k=fetch_k)
             if not docs:
                 return []
+
+            if allowed_pdfs is not None:
+                filtered = [
+                    d
+                    for d in docs
+                    if Path(str((d.metadata or {}).get("source") or (d.metadata or {}).get("title") or "")).name
+                    in allowed_pdfs
+                ]
+                # Fallback if ChromaDB search pool missed the target PDF family
+                if not filtered:
+                    filtered = [d for d in docs]
+                docs = filtered
+
+            docs = docs[: max(8, top_k * 2)]
             pairs = [[query, d.page_content] for d in docs]
             scores = self._reranker.predict(pairs, batch_size=4, show_progress_bar=False)
             ranked = sorted(zip(docs, scores), key=lambda x: float(x[1]), reverse=True)[:top_k]

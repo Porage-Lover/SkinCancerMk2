@@ -268,3 +268,56 @@ def test_whitened_faiss_retrieval_macos_coexistence_fst_transparency_and_padding
     )
     assert res_small.support_status == RetrievalSupportStatus.INSUFFICIENT_MATCHING_REFERENCE
     assert res_small.neighbors == []
+
+
+def test_shift_conformal_wcp_and_online_aci_behavior():
+    import pandas as pd
+    from backend.services.shift_conformal import (
+        run_online_aci_simulation,
+        weighted_conformal_quantile,
+    )
+
+    # 1. Equal weights collapse identically to exact Vovk S_(k)
+    scores = np.linspace(0.01, 0.22, 22)
+    q_eq = weighted_conformal_quantile(scores, np.ones(22), test_weight=1.0, alpha=0.10)
+    q_vovk, _ = _finite_sample_quantile(scores, alpha=0.10)
+    assert q_eq == pytest.approx(q_vovk, abs=1e-9)
+
+    # 2. Extreme test weight pushes weighted quantile conservatively to 1.0
+    q_hi = weighted_conformal_quantile(scores, np.ones(22), test_weight=100.0, alpha=0.05)
+    assert q_hi == 1.0
+
+    # 3. Online ACI reduces alpha_t and improves coverage under sustained external shift (delay=10)
+    rng = np.random.default_rng(12)
+    n_cal = 120
+    cal_df = pd.DataFrame(
+        {
+            "patient_uid": [f"C_{i}" for i in range(n_cal)],
+            "modality": [Modality.CLINICAL.value] * n_cal,
+            "anatomical_domain": [AnatomicalDomain.NON_ACRAL_CUTANEOUS.value] * n_cal,
+            "fst_clinician": [2] * n_cal,
+            "malignancy_binary": [1] * 60 + [0] * 60,
+            "p_mal": np.concatenate(
+                [rng.uniform(0.65, 0.98, 60), rng.uniform(0.02, 0.35, 60)]
+            ),
+        }
+    )
+    n_tgt = 140
+    tgt_df = pd.DataFrame(
+        {
+            "patient_uid": [f"T_{i}" for i in range(n_tgt)],
+            "modality": [Modality.CLINICAL.value] * n_tgt,
+            "anatomical_domain": [AnatomicalDomain.NON_ACRAL_CUTANEOUS.value] * n_tgt,
+            "fst_clinician": [5] * n_tgt,
+            "malignancy_binary": [1] * 70 + [0] * 70,
+            # Shifted lower malignancy probabilities -> severe miscoverage without ACI
+            "p_mal": np.concatenate(
+                [rng.uniform(0.10, 0.55, 70), rng.uniform(0.02, 0.40, 70)]
+            ),
+        }
+    )
+    res_aci = run_online_aci_simulation(
+        cal_df, tgt_df, alpha_fn=0.05, alpha_fp=0.15, gamma=0.02, delay=10, n_perms=5, seed=42
+    )
+    assert res_aci["final_alpha_mean"] < 0.05
+    assert res_aci["sensitivity_mean"] > 0.75

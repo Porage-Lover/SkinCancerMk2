@@ -29,7 +29,12 @@ from backend.models.dual_stream import (
     SITE_TO_ID,
     compute_dual_stream_loss,
 )
-from backend.models.qc_artifact_gate import MONET_ARTIFACT_NAMES, QCArtifactMLP, compute_qc_mlp_loss
+from backend.models.qc_artifact_gate import (
+    MONET_ARTIFACT_NAMES,
+    QCArtifactMLP,
+    compute_qc_mlp_loss,
+    extract_monet_targets,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -48,19 +53,14 @@ def _build_row_targets(row: pd.Series) -> dict[str, object]:
     y_11 = DX11_TO_INDEX[DX11Class(str(dx_raw))] if pd.notna(dx_raw) and str(dx_raw) else -1
     y_mal = int(row["malignancy_binary"])
 
-    # MONET + ruler QC targets
+    # MONET + ruler QC targets (handles MILK10k/DDI-2 extended key aliases)
     monet_target = np.zeros(7, dtype=np.float32)
     monet_mask = np.zeros(7, dtype=np.float32)
     ruler_val = 0.0
     monet_str = row.get("monet_json")
     if pd.notna(monet_str) and str(monet_str).strip():
         parsed = json.loads(str(monet_str))
-        for k_idx, k_name in enumerate(MONET_ARTIFACT_NAMES[:7]):
-            if k_name in parsed:
-                monet_target[k_idx] = float(parsed[k_name])
-                monet_mask[k_idx] = 1.0
-        if "ruler" in parsed:
-            ruler_val = float(parsed["ruler"])
+        monet_target, monet_mask, ruler_val = extract_monet_targets(parsed)
 
     # Derm7pt targets
     d7_target = np.zeros(len(DERM7PT_NAMES), dtype=np.float32)

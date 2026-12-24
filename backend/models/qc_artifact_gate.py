@@ -23,6 +23,35 @@ MONET_ARTIFACT_NAMES: tuple[str, ...] = (
     "ruler",
 )
 
+MONET_KEY_ALIASES: dict[str, tuple[str, ...]] = {
+    "ulceration_crust": ("ulceration_crust",),
+    "hair": ("hair",),
+    "vasculature_vessels": ("vasculature_vessels",),
+    "erythema": ("erythema",),
+    "pigmentation": ("pigmentation",),
+    "gel_water_drop": ("gel_water_drop", "gel_water_drop_fluid_dermoscopy_liquid"),
+    "pen_ink": ("pen_ink", "skin_markings_pen_ink_purple_pen"),
+    "ruler": ("ruler",),
+}
+
+
+def extract_monet_targets(parsed: dict[str, object]) -> tuple[np.ndarray, np.ndarray, float]:
+    """Parse MONET JSON dict into (7-dim target, 7-dim valid mask, ruler float) using exact key aliases."""
+    monet_target = np.zeros(7, dtype=np.float32)
+    monet_mask = np.zeros(7, dtype=np.float32)
+    for k_idx, k_name in enumerate(MONET_ARTIFACT_NAMES[:7]):
+        for alias in MONET_KEY_ALIASES[k_name]:
+            if alias in parsed and parsed[alias] is not None:
+                monet_target[k_idx] = float(parsed[alias])
+                monet_mask[k_idx] = 1.0
+                break
+    ruler_val = 0.0
+    for alias in MONET_KEY_ALIASES["ruler"]:
+        if alias in parsed and parsed[alias] is not None:
+            ruler_val = float(parsed[alias])
+            break
+    return monet_target, monet_mask, ruler_val
+
 DEFAULT_TAU_BLUR: dict[Modality, float] = {
     Modality.DERMOSCOPIC: 25.0,
     Modality.PAIRED: 25.0,
@@ -165,9 +194,20 @@ def evaluate_qc_gate(
             mask_overlay_base64=overlay_b64,
         )
 
-    # 3. Shortcut-artifact scoring (soft warnings only; never hard-drops biopsied lesions)
+    # 3. Shortcut-artifact scoring (soft warnings only; quarantined strictly to DERMOSCOPIC/PAIRED
+    #    because DDI-2 zero-shot clinical pen-ink AUROC collapsed to 0.5508 on smartphone photos).
     if artifact_probs_override is not None:
         probs = dict(artifact_probs_override)
+    elif modality == Modality.CLINICAL:
+        return QCGateResult(
+            status=QCStatus.PASS,
+            mask_area_ratio=mask_area_ratio,
+            sigma_roi_sq=float(sigma_roi_sq),
+            q_art=None,
+            ruler_head_trained=trained_ruler,
+            flagged_artifacts=[],
+            mask_overlay_base64=overlay_b64,
+        )
     elif qc_mlp is not None and img_emb is not None:
         onehot = modality_to_onehot(modality, device=img_emb.device)
         probs = qc_mlp.predict_probs(img_emb, onehot)

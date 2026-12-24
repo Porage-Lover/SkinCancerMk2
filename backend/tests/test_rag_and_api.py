@@ -279,3 +279,25 @@ def test_analyze_and_scribe_api_endpoints_end_to_end():
     assert resp_scribe.status_code == 200
     scribe_report = ScribeReport.model_validate(resp_scribe.json())
     assert scribe_report.verified_substring_lock is True
+
+
+def test_rag_category_routing_plan_separates_cancers_and_benign_surveillance():
+    from backend.services.rag_scribe import GUIDELINE_SOURCE_FAMILIES, GuidelineRetriever
+
+    # 1. BCC -> only BCC PDFs
+    a_bcc = _sample_analysis().model_copy(update={"predicted_11class": DX11Class.BCC})
+    route_bcc, _, allowed_bcc = GuidelineRetriever.build_routing_plan(a_bcc)
+    assert route_bcc == "cancer_bcc"
+    assert allowed_bcc == GUIDELINE_SOURCE_FAMILIES["bcc"]
+
+    # 2. LOW_RISK_MONITOR benign nevus -> benign surveillance in aad-melanoma.pdf (not excision staging)
+    a_nv = _sample_analysis().model_copy(
+        update={
+            "predicted_11class": DX11Class.NV,
+            "triage_action": TriageAction.LOW_RISK_MONITOR,
+        }
+    )
+    route_nv, q_nv, allowed_nv = GuidelineRetriever.build_routing_plan(a_nv)
+    assert route_nv == "benign_surveillance"
+    assert allowed_nv == frozenset({"aad-melanoma.pdf"})
+    assert "monitoring" in q_nv

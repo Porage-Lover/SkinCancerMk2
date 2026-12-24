@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any, Optional
+
+import numpy as np
+import pandas as pd
+from sklearn.metrics import average_precision_score, roc_auc_score
+from sklearn.model_selection import StratifiedGroupKFold
+
+from backend.core.schemas import Arm2FrontierVLMPayload, StudyArm
+from scripts.compute_final_submission_audits import paired_delong_test
+from scripts.compute_paper_stats import _ci_pair, _cluster_bootstrap_indices
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
+STUDY_CACHE_DIR = PROJECT_ROOT / "data" / "study_cache"
+PAPER_STATS_PATH = PROCESSED_DIR / "paper_stats_verified.json"
+
+
+def _cvplus_eval(scores: np.ndarray, y: np.ndarray, groups: np.ndarray, strata: Optional[np.ndarray] = None, alpha_fn: float = 0.05, alpha_fp: float = 0.15) -> dict[str, Any]:
+    sgkf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42)
+    ref = np.zeros(len(y), dtype=np.int64)
+    abst = np.zeros(len(y), dtype=np.int64)
+
+    def _q(arr: np.ndarray, alpha: float) -> float:
+        n = len(arr)
+        if n == 0:
+            return 1.0
+        k = int(math.ceil((n + 1) * (1.0 - alpha)))
+        return 1.0 if k > n else float(np.sort(arr)[k - 1])
+
+    for tr_idx, va_idx in sgkf.split(scores, y, groups):
+        for i in va_idx:
+            tr_sub = tr_idx[strata[tr_idx] == strata[i]] if strata is not None else tr_idx
+            q1 = _q(1.0 - scores[tr_sub][y[tr_sub] == 1], alpha_fn)
+            q0 = _q(scores[tr_sub][y[tr_sub] == 0], alpha_fp)
+            in_m = (1.0 - scores[i]) <= q1
+            in_b = scores[i] <= q0
+            ref[i] = 0 if (in_b and not in_m) else 1
+            abst[i] = 1 if (in_b == in_m) else 0
+
+    tp = int(np.sum((y == 1) & (ref == 1)))
+    fn = int(np.sum((y == 1) & (ref == 0)))
+    tn = int(np.sum((y == 0) & (ref == 0)))
+    fp = int(np.sum((y == 0) & (ref == 1)))
+    ab = int(np.sum(abst == 1))
+    n = int(len(y))
+    return {
+        "n": n, "tp": tp, "fn": fn, "tn": tn, "fp": fp, "abstention_count": ab,
+        "sensitivity": float(tp / (tp + fn)) if (tp + fn) else None,
+        "specificity": float(tn / (tn + fp)) if (tn + fp) else None,
+        "abstention_rate": float(ab / n) if n else None,
+        "referral_burden": float((tp + fp) / n) if n else None,
+    }
+
+
+def _score_metrics(sub: pd.DataFrame, col: str, ref_col: str) -> dict[str, Any]:
+    y = sub["malignancy_binary"].to_numpy(dtype=np.int64)
+    s = sub[col].to_numpy(dtype=np.float64)
+    sr = sub[ref_col].to_numpy(dtype=np.float64)
+    pids = sub["patient_uid"].astype(str).to_numpy()
+    auroc = float(roc_auc_score(y, s))
+    auprc = float(average_precision_score(y, s))
+    b_roc, b_prc, b_diff = [], [], []
+    for idx in _cluster_bootstrap_indices(pids, 1000, seed=42):
+        if len(np.unique(y[idx])) == 2:
+            a1 = float(roc_auc_score(y[idx], s[idx]))
+            b_roc.append(a1)
+            b_prc.append(float(average_precision_score(y[idx], s[idx])))
+            b_diff.append(a1 - float(roc_auc_score(y[idx], sr[idx])))
+    dl = paired_delong_test(y, s, sr) if col != ref_col else {"p_value": 1.0, "delta_auroc": 0.0}
+    d_arr = np.asarray(b_diff, dtype=np.float64)
+    p_boot = float(min(1.0, 2.0 * min(np.mean(d_arr <= 0.0), np.mean(d_arr >= 0.0)))) if col != ref_col else 1.0
+    vals, cnts = np.unique(np.round(s, 6), return_counts=True)
+    return {
+        "n": int(len(sub)),
+        "auroc": auroc,
+        "auroc_ci_low": _ci_pair(b_roc)["ci_low"],
+        "auroc_ci_high": _ci_pair(b_roc)["ci_high"],
+        "auprc": auprc,
+        "delta_auroc_vs_ref": float(auroc - float(roc_auc_score(y, sr))),
+        "delong_p_vs_ref": float(dl["p_value"]),
+        "bootstrap_p_vs_ref": p_boot,
+        "n_unique_scores": int(len(vals)),
+        "largest_tie_group": int(np.max(cnts)),
+        "cvplus_global": _cvplus_eval(s, y, pids, strata=None),
+        "cvplus_within_cohort": _cvplus_eval(s, y, pids, strata=None),
+    }
+
+
+def main() -> int:
+    pool = pd.read_parquet(PROCESSED_DIR / "vlm500_pool.parquet")
+    preds_path = PROCESSED_DIR / "vlm500_predictions.parquet"
+    if not preds_path.exists():
+        raise FileNotFoundError(f"Missing {preds_path} — run scripts/colab_run_vlm500.py on Colab Pro first.")
+    vpreds = pd.read_parquet(preds_path)
+
+    ens_path = PROCESSED_DIR / "predictions_ensemble.parquet"
+    if ens_path.exists():
+        ens = pd.read_parquet(ens_path)
+        emap = dict(zip(ens["lesion_uid"].astype(str), ens["p_mal"].to_numpy(dtype=np.float64)))
+        pool["p_mal_ensemble"] = [emap.get(str(u), float(p)) for u, p in zip(pool["lesion_uid"], pool["p_mal_dermfm_zero"])]
+        ref_col = "p_mal_ensemble"
+    else:
+        ref_col = "p_mal_dermfm_zero"
+
+    merged = pool.copy()
+    score_cols = [ref_col]
+    if ref_col != "p_mal_dermfm_zero":
+        score_cols.append("p_mal_dermfm_zero")
+    tags = sorted(vpreds["model_tag"].astype(str).unique().tolist())
+    for tag in tags:
+        sub_t = vpreds[vpreds["model_tag"] == tag]
+        mp_lp = dict(zip(sub_t["lesion_uid"].astype(str), sub_t["p_logprob"].to_numpy(dtype=np.float64)))
+        mp_v = dict(zip(sub_t["lesion_uid"].astype(str), sub_t["p_verbal"].to_numpy(dtype=np.float64)))
+        merged[f"{tag}_logprob"] = [mp_lp.get(str(u), np.nan) for u in merged["lesion_uid"]]
+        merged[f"{tag}_verbal"] = [mp_v.get(str(u), np.nan) for u in merged["lesion_uid"]]
+        score_cols.extend([f"{tag}_logprob", f"{tag}_verbal"])
+
+    # Attach Gemini 3.5 Flash on the nested N=120 subset
+    gem_map: dict[str, float] = {}
+    for r in merged[merged["in_gemini120"]].itertuples(index=False):
+        cid = str(r.case_id_120)
+        fl = Arm2FrontierVLMPayload.model_validate_json((STUDY_CACHE_DIR / cid / f"{StudyArm.ARM2_FRONTIER_VLM.value}.json").read_text())
+        c = float(fl.confidence_pct) / 100.0
+        gem_map[str(r.lesion_uid)] = c if fl.biopsy_recommended else (1.0 - c)
+    merged["gemini_3_5_flash_verbal"] = [gem_map.get(str(u), np.nan) for u in merged["lesion_uid"]]
+
+    out: dict[str, Any] = {"reference_model_col": ref_col, "model_tags": tags, "cohorts_500": {}, "nested_120_4way": {}}
+    for ck, sub in [
+        ("OVERALL_500", merged),
+        ("FST_IV_VI_218", merged[merged["fst_stratum"] == "FST_IV_VI"]),
+        ("ACRAL_113", merged[merged["anatomical_domain"] == "ACRAL_GLABROUS"]),
+    ]:
+        out["cohorts_500"][ck] = {c: _score_metrics(sub.dropna(subset=[c]), c, ref_col) for c in score_cols}
+        print(f"\n=== VLM-500 {ck} (n={len(sub)}) ===", flush=True)
+        for c, m in out["cohorts_500"][ck].items():
+            cv = m["cvplus_global"]
+            print(
+                f"  {c:28s} AUC={m['auroc']:.4f} (P={m['delong_p_vs_ref']:.4f}) uniq={m['n_unique_scores']:3d} "
+                f"CV+ sens={100*cv['sensitivity']:.1f}% spec={100*cv['specificity']:.1f}% abst={100*cv['abstention_rate']:.1f}%",
+                flush=True,
+            )
+
+    sub120 = merged[merged["in_gemini120"]].copy()
+    for c in score_cols + ["gemini_3_5_flash_verbal"]:
+        out["nested_120_4way"][c] = _score_metrics(sub120.dropna(subset=[c]), c, ref_col)
+
+    stats = json.loads(PAPER_STATS_PATH.read_text(encoding="utf-8"))
+    stats["vlm500_benchmark"] = out
+    PAPER_STATS_PATH.write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    print(f"\nSaved vlm500_benchmark to {PAPER_STATS_PATH.name}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
