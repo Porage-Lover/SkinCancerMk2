@@ -231,6 +231,18 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("aci_ipw10_mra_sens", f"{100*fb_m['ipw_audit_10pct']['sensitivity_mean']:.2f}"),
         ("aci_ipw20_mra_sens", f"{100*fb_m['ipw_audit_20pct']['sensitivity_mean']:.2f}"),
         ("aci_ipw10_mra_aud", f"{fb_m['ipw_audit_10pct']['n_discharges_audited_mean']:.1f}"),
+        ("aci_ipw10_pooled_eff_sp", f"{100*fb_p['ipw_audit_10pct']['effective_specificity_mean']:.2f}"),
+        ("aci_ipw20_pooled_eff_sp", f"{100*fb_p['ipw_audit_20pct']['effective_specificity_mean']:.2f}"),
+        ("aci_ipw10_pooled_eff_ref", f"{100*fb_p['ipw_audit_10pct']['effective_referral_mean']:.2f}"),
+        ("aci_ipw10_mra_eff_sp", f"{100*fb_m['ipw_audit_10pct']['effective_specificity_mean']:.2f}"),
+        ("aci_ipw20_mra_eff_sp", f"{100*fb_m['ipw_audit_20pct']['effective_specificity_mean']:.2f}"),
+        ("aci_ipw10_mra_eff_ref", f"{100*fb_m['ipw_audit_10pct']['effective_referral_mean']:.2f}"),
+        ("aci_ipw10_ddi_eff_sp", f"{100*fb_d['ipw_audit_10pct']['effective_specificity_mean']:.2f}"),
+        ("aci_ipw20_ddi_eff_sp", f"{100*fb_d['ipw_audit_20pct']['effective_specificity_mean']:.2f}"),
+        ("aci_ipw10_ddi2_eff_sp", f"{100*fb_d2['ipw_audit_10pct']['effective_specificity_mean']:.2f}"),
+        ("aci_ipw20_ddi2_eff_sp", f"{100*fb_d2['ipw_audit_20pct']['effective_specificity_mean']:.2f}"),
+        ("aci_clip_rec_pooled_10", f"+{sc['clipped_vs_unclipped_bias_check']['TIER_B_POOLED']['ipw_audit_10pct']['sensitivity_recovery_pp']:.2f}"),
+        ("aci_clip_rec_mra_10", f"+{sc['clipped_vs_unclipped_bias_check']['MRA_MIDAS']['ipw_audit_10pct']['sensitivity_recovery_pp']:.2f}"),
     ])
 
     # Phase 2: Multi-backbone ensemble + clinical specialist blend
@@ -278,6 +290,13 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("v500_n120_q7_auc", f"{vm['nested_120_4way']['qwen2_5_vl_7b_logprob']['auroc']:.4f}"),
         ("v500_n120_mg_lp_auc", f"{vm['nested_120_4way']['medgemma_4b_it_logprob']['auroc']:.4f}"),
         ("v500_acral_min_mal", f"{vm['acral_113_cvplus_tail_diagnostic']['lowest_3_malignant_p_mal'][0]:.4f}"),
+        ("v500_fst_dz_auc", f"{c500['FST_IV_VI_218']['p_mal_dermfm_zero']['auroc']:.4f}"),
+        ("v500_fst_q7_vb_auc", f"{c500['FST_IV_VI_218']['qwen2_5_vl_7b_verbal']['auroc']:.4f}"),
+        ("v500_fst_q3_vb_auc", f"{c500['FST_IV_VI_218']['qwen2_5_vl_3b_instruct_verbal']['auroc']:.4f}"),
+        ("v500_acr_q7_vb_auc", f"{c500['ACRAL_113']['qwen2_5_vl_7b_verbal']['auroc']:.4f}"),
+        ("v500_acr_q3_vb_auc", f"{c500['ACRAL_113']['qwen2_5_vl_3b_instruct_verbal']['auroc']:.4f}"),
+        ("v500_mg_acr_binom_sd", f"{100*vm['medgemma_acral_cvplus_diagnostic']['theoretical_binomial_sd_alpha05']:.2f}%"),
+        ("v500_mg_acr_binom_p", f"{vm['medgemma_acral_cvplus_diagnostic']['one_sided_binomial_p_gt_005']:.4f}"),
     ])
 
     # Phase 4: Category-routed RAG v2 & MedSAM 869/877
@@ -395,6 +414,20 @@ def main() -> int:
     }
     pdf_path = PAPER_DIR / "manuscript.pdf"
     pdf_ok = pdf_path.exists() and pdf_path.stat().st_size > 100000
+    pdf_missing_tokens: list[str] = []
+    if pdf_ok:
+        try:
+            import pypdf
+
+            reader = pypdf.PdfReader(str(pdf_path))
+            pdf_txt = "\n".join((p.extract_text() or "") for p in reader.pages)
+            pdf_txt_norm = pdf_txt.replace("\u2212", "-").replace("–", "-")
+            for tok in ["-1.106", "-1.205", "94.64%", "93.64%", "94.25%", "88.82%", "88.90%"]:
+                if tok not in pdf_txt_norm:
+                    pdf_missing_tokens.append(tok)
+        except Exception as exc:
+            pdf_missing_tokens.append(f"pypdf_error:{exc}")
+    pdf_extract_ok = pdf_ok and len(pdf_missing_tokens) == 0
 
     weights_ok = all((WEIGHTS_DIR / w).exists() for w in ["medsam_vit_b.pth", "v2_dermfm_zero.pt", "v2_dermlip_panderm.pt", "v2_dinov2_vitb14.pt", "qc_artifact_mlp_dermfm_zero_retrained.pt"])
     n_flash = sum(1 for i in range(120) if json.loads((STUDY_CACHE_DIR / f"CASE_{i:03d}" / "ARM2_FRONTIER_VLM.json").read_text())["model_name"] == "gemini-3.5-flash")
@@ -407,7 +440,7 @@ def main() -> int:
     tex_pct_ok = len(unescaped_pct_lines) == 0
     hygiene_ok = zero_pending_ok and not leaks_main and not leaks_methods_md and not leaks_methods_tex and not typo_hits
     figs_ok = all(ex and sz > 10000 for ex, sz in fig_status.values())
-    all_ok = wc_ok and num_ok and tex_pct_ok and hygiene_ok and (len(missing_bib) == 0) and figs_ok and pdf_ok and weights_ok and cache_ok
+    all_ok = wc_ok and num_ok and tex_pct_ok and hygiene_ok and (len(missing_bib) == 0) and figs_ok and pdf_ok and pdf_extract_ok and weights_ok and cache_ok
 
     lines = [
         "# Manuscript Consistency Audit Report",
@@ -449,6 +482,7 @@ def main() -> int:
         "## 5. Publication Figures, PDF & Frozen Artifacts",
         f"- All 4 PDF+PNG figure pairs present: {'PASS' if figs_ok else 'FAIL'}",
         f"- `manuscript.pdf`: {'PASS' if pdf_ok else 'FAIL'} ({pdf_path.stat().st_size if pdf_path.exists() else 0:,} bytes)",
+        f"- PDF text extraction (CITL signs & headline ACI): {'PASS' if pdf_extract_ok else f'FAIL missing={pdf_missing_tokens}'}",
         f"- Frozen weights + retrained MONET MLP present: {'PASS' if weights_ok else 'FAIL'}",
         f"- Study caches (`flash` / `lite`): {n_flash}/120, {n_lite}/120 ({'PASS' if cache_ok else 'FAIL'})",
         "",

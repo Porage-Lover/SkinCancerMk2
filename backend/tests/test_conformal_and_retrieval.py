@@ -366,3 +366,6 @@ def test_online_aci_selective_labeling_vs_ipw_audit():
     assert naive["final_alpha_mean"] > 0.05
     assert ipw["sensitivity_mean"] > naive["sensitivity_mean"]
     assert ipw["n_discharges_audited_mean"] > 0.0
+    assert ipw["effective_specificity_mean"] < ipw["specificity_mean"]
+    assert ipw["effective_referral_mean"] > ipw["referral_mean"]
+    assert ipw["clip_lower"] == -1.0

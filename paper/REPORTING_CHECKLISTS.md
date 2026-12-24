@@ -9,7 +9,7 @@ Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/Skin
 | Item | Domain / Requirement | Location in Manuscript | Status |
 | :--- | :--- | :--- | :---: |
 | 1 | Title identifies conformal shift adaptation, multi-vendor audit & target cohorts | Title | Complete |
-| 2 | Concise Abstract with exact ACI feedback regimes, MedGemma/Qwen VLM-500 & RAG | Abstract | Complete |
+| 2 | Concise Abstract with unclipped IPW-ACI, MedGemma/Qwen VLM-500 & RAG limits | Abstract | Complete |
 | 3a | Background & clinical rationale (dark skin, selective labeling, VLM ties) | Introduction | Complete |
 | 3b | Intended clinical role, setting & specialist vs. primary-care scope | Introduction; Discussion | Complete |
 | 3c | Objectives & safety-audit scope | Introduction; Results | Complete |
@@ -24,8 +24,8 @@ Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/Skin
 | 9b | Handling of missing predictors (padding mask & missingness flag) | Results (s6); Methods; Fig. 4c | Complete |
 | 9c | Image pre-processing, canonical resizing & 8-view TTA | Methods | Complete |
 | 10 | Sample size & subgroup counts (`N=2,238`, `FST IV–VI`, `Acral`, `VLM-500`) | Results (s1, s5); Ext. Data Table 1 | Complete |
-| 11 | Model architecture, LoRA, MixStyle clinical specialist & stacking (`val n=749`) | Results (s2); Methods | Complete |
-| 12 | Tuning, WCP, Naive/IPW-Audit/Oracle Online ACI & low-shot adaptation | Results (s3); Methods; Table 1b | Complete |
+| 11 | Model architecture, LoRA, stacking (`val n=749`) & negative MixStyle ablation | Results (s2); Methods | Complete |
+| 12 | Tuning, WCP, Naive / Unclipped IPW-Audit / Oracle ACI & clipping bias check | Results (s3); Methods; Table 1b | Complete |
 | 13 | Class imbalance handling (focal loss, label-conditional conformal) | Methods | Complete |
 | 14 | Zero-shot LODO vs. WCP vs. IPW-ACI vs. 50% site-calibrated conformal | Results (s2–s3); Table 1a–b | Complete |
 | 15 | Metrics: AUROC, AUPRC, slope, CITL, O:E, Brier, ECE, ESS, DCA | Tables 1–2; Figs. 2–3; Methods | Complete |
@@ -36,10 +36,10 @@ Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/Skin
 | 20a | Overall & subgroup diagnostic performance verbatim | Results (s2–s5); Tables 1–2 | Complete |
 | 20b | Calibration curves, slope, CITL, O:E, Brier, ECE (no Hosmer-Lemeshow) | Results (s2); Table 1a; Fig. 2d | Complete |
 | 21 | Ensemble-aligned DCA (specialist 10%–50% vs. primary-care 2% & Bayes) | Results (s4); Discussion; Fig. 2d | Complete |
-| 22 | Multi-vendor medical VLM-500 (`MedGemma-4B-IT`, `Qwen2.5-VL-7B/3B`, `Gemini`) | Results (s5); Table 2; Fig. 3 | Complete |
+| 22 | Multi-vendor VLM-500 (complete Table 2 rows; NF4 & ≤7B limitations flagged) | Results (s5); Table 2; Fig. 3 | Complete |
 | 23 | Module audits (MedSAM feedback, quarantined MONET, checklists, FAISS, RAG) | Results (s6–s7); Fig. 4 | Complete |
 | 24 | Prospective clinician validation scope boundary as future work | Discussion (Limitations) | Complete |
-| 25 | Interpretation of selective labeling, ESS collapse & acral CV+ `k=n=20` tail | Results (s5); Discussion | Complete |
+| 25 | Interpretation of selective labeling, clipping bias, finite-horizon & acral CV+ tail | Results (s3, s5); Discussion | Complete |
 | 26 | Limitations (retrospective bias, DDI III–IV, benign PDF gap, licensing) | Discussion | Complete |
 | 27 | Clinical deployment requirements (IPW audits, token logits, site data) | Discussion | Complete |
 
@@ -67,6 +67,6 @@ Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/Skin
 | Model identities & versions | `MedGemma-4B-IT`, `Qwen2.5-VL-7B-Instruct`, `Qwen2.5-VL-3B-Instruct`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `llama3.1` (8B) | Results (s5, s7); Table 2; Methods | Complete |
 | Continuous vs. verbalized scores | Exact token log-odds (`500`/`498` distinct) vs. verbalized integer ties (`8`/`10` unique) | Results (s5); Table 2; Fig. 3a–b | Complete |
 | Symmetric conformal VLM | Identical 5-fold CV+ across `N=500`, `FST IV–VI (218)`, `Acral (113)` & nested `120` | Results (s5); Table 2; Fig. 3 | Complete |
-| Retrieval relevance & safety | Unfiltered vs. category-routed `Q→G` (`0.0%` bleed) & benign surveillance (`0.0%` surgical prose) | Results (s7); Fig. 4c | Complete |
+| Retrieval relevance & safety | Unfiltered vs. category-routed `Q→G` (`0.0%` bleed) & stopgap benign kw filter | Results (s7); Fig. 4c | Complete |
 | Hallucination & grounding audit | Live 120-case Llama 3.1 audit: schema, numeric & verbatim substring failure | Results (s7); Fig. 4c | Complete |
 | Failure-mode mitigation | Benign-excluded, category-routed deterministic extractive guideline injection | Results (s7); Discussion | Complete |

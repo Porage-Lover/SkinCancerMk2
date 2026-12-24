@@ -264,6 +264,8 @@ def run_online_aci_simulation(
     n_traj_points: int = 12,
     feedback_mode: str = "oracle",
     audit_rate: float = 0.0,
+    clip_lower: float = -1.0,
+    clip_upper: float = 1.0,
 ) -> dict[str, Any]:
     """Simulate sequential clinic deployment with Online ACI (Gibbs & Candes, NeurIPS 2021).
 
@@ -275,6 +277,7 @@ def run_online_aci_simulation(
           if y==1 and referred==1: alpha_t += gamma * alpha_fn
           if y==1 and referred==0 and audited==1: alpha_t -= gamma * (1 - alpha_fn) / audit_rate
           if y==1 and referred==0 and audited==0: 0
+        Wide default bounds [-1.0, 1.0] avoid lower-clipping bias on IPW downward jumps.
     """
     if feedback_mode not in ("oracle", "naive_selective", "ipw_audit"):
         raise ValueError(f"Unsupported feedback_mode={feedback_mode!r}")
@@ -317,7 +320,7 @@ def run_online_aci_simulation(
 
     def _q_from_sorted(arr: np.ndarray, a: float) -> float:
         n = len(arr)
-        if n == 0:
+        if a <= 0.0 or n == 0:
             return 1.0
         k = int(math.ceil((n + 1) * (1.0 - a)))
         if k > n:
@@ -342,6 +345,7 @@ def run_online_aci_simulation(
 
     rng = np.random.default_rng(seed)
     sens_list, spec_list, abst_list, ref_list, alpha_end_list = [], [], [], [], []
+    eff_spec_list, eff_ref_list = [], []
     obs_ref_list, aud_dis_list = [], []
     roll_grid = np.linspace(0.0, 1.0, n_traj_points)
     traj_sens = np.zeros((n_perms, n_traj_points), dtype=np.float64)
@@ -367,17 +371,17 @@ def run_online_aci_simulation(
             fb_t = (t - 1) if delay == 0 else (t - 1 - delay)
             if fb_t >= 0 and y_seq[fb_t] == 1:
                 if feedback_mode == "oracle":
-                    alpha_t = float(np.clip(alpha_t + gamma * (alpha_fn - err_seq[fb_t]), 0.001, 0.5))
+                    alpha_t = float(np.clip(alpha_t + gamma * (alpha_fn - err_seq[fb_t]), clip_lower, clip_upper))
                 elif feedback_mode == "naive_selective":
                     if ref_seq[fb_t] == 1:
                         # Unobserved discharged FNs leave only correct referrals (err=0)
-                        alpha_t = float(np.clip(alpha_t + gamma * alpha_fn, 0.001, 0.5))
+                        alpha_t = float(np.clip(alpha_t + gamma * alpha_fn, clip_lower, clip_upper))
                 elif feedback_mode == "ipw_audit":
                     if ref_seq[fb_t] == 1:
-                        alpha_t = float(np.clip(alpha_t + gamma * alpha_fn, 0.001, 0.5))
+                        alpha_t = float(np.clip(alpha_t + gamma * alpha_fn, clip_lower, clip_upper))
                     elif aud_seq[fb_t] == 1:
                         step = -gamma * ((1.0 - alpha_fn) / audit_rate)
-                        alpha_t = float(np.clip(alpha_t + step, 0.001, 0.5))
+                        alpha_t = float(np.clip(alpha_t + step, clip_lower, clip_upper))
 
             alpha_seq[t] = alpha_t
             y_val = int(tgt_y[row_i])
@@ -396,13 +400,19 @@ def run_online_aci_simulation(
             err_seq[t] = 1.0 if (y_val == 1 and referred == 0) else 0.0
 
         s = _summarize_binary_decisions(y_seq, ref_seq, abst_seq)
+        n_ben = int(np.sum(y_seq == 0))
+        tn_unaudited = int(np.sum((y_seq == 0) & (ref_seq == 0) & (aud_seq == 0)))
+        n_referred = int(np.sum(ref_seq == 1))
+        n_audited = int(np.sum(aud_seq == 1))
         sens_list.append(s["sensitivity"])
         spec_list.append(s["specificity"])
+        eff_spec_list.append(float(tn_unaudited / n_ben) if n_ben else 0.0)
+        eff_ref_list.append(float((n_referred + n_audited) / len(y_seq)) if len(y_seq) else 0.0)
         abst_list.append(s["abstention_rate"])
         ref_list.append(s["referral_burden"])
         alpha_end_list.append(alpha_t)
-        obs_ref_list.append(float(np.sum(ref_seq == 1)))
-        aud_dis_list.append(float(np.sum(aud_seq == 1)))
+        obs_ref_list.append(float(n_referred))
+        aud_dis_list.append(float(n_audited))
 
         # Rolling malignant sensitivity trajectory sampled on normalized clinic progress [0, 1]
         mal_positions = np.flatnonzero(y_seq == 1)
@@ -439,6 +449,8 @@ def run_online_aci_simulation(
         "n_target": int(n_t),
         "feedback_mode": feedback_mode,
         "audit_rate": float(audit_rate),
+        "clip_lower": float(clip_lower),
+        "clip_upper": float(clip_upper),
         "gamma": float(gamma),
         "delay": int(delay),
         "n_perms": int(n_perms),
@@ -446,10 +458,14 @@ def run_online_aci_simulation(
         "sensitivity_sd": _ms(sens_list)[1],
         "specificity_mean": _ms(spec_list)[0],
         "specificity_sd": _ms(spec_list)[1],
+        "effective_specificity_mean": _ms(eff_spec_list)[0],
+        "effective_specificity_sd": _ms(eff_spec_list)[1],
         "abstention_mean": _ms(abst_list)[0],
         "abstention_sd": _ms(abst_list)[1],
         "referral_mean": _ms(ref_list)[0],
         "referral_sd": _ms(ref_list)[1],
+        "effective_referral_mean": _ms(eff_ref_list)[0],
+        "effective_referral_sd": _ms(eff_ref_list)[1],
         "final_alpha_mean": _ms(alpha_end_list)[0],
         "final_alpha_sd": _ms(alpha_end_list)[1],
         "n_referred_observed_mean": _ms(obs_ref_list)[0],

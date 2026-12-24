@@ -93,18 +93,18 @@ def generate_fig1_architecture() -> None:
     _box(ax, 0.20, 0.30, 0.15, 0.22, "Anatomical Router", "Deterministic site map:\n• Non-acral cutaneous\n• Acral glabrous\n• Nail / mucosal (OOS)", fc="#FFFFFF", ec=OI["blue"])
     _box(ax, 0.20, 0.09, 0.15, 0.14, "OOS Short-Circuit", "Immediate specialist\nreferral for subungual\nand mucosal lesions", fc=OI["alert_tint"], ec=OI["vermilion"], title_color=OI["vermilion"])
 
-    _box(ax, 0.39, 0.56, 0.16, 0.29, "LoRA Encoders", "• DermFM-Zero (ViT-L/16)\n• DermLIP-PanDerm\n• DINOv2 (ViT-B/14)\n• Clinical Specialist\n  (MixStyle + 8-view TTA)", fc=OI["bg_tint"], ec=OI["blue"])
+    _box(ax, 0.39, 0.56, 0.16, 0.29, "LoRA Encoders", "• DermFM-Zero (ViT-L/16)\n• DermLIP-PanDerm\n  (ViT-B/16)\n• DINOv2 (ViT-B/14)\n(MixStyle tested separately)", fc=OI["bg_tint"], ec=OI["blue"])
     _box(ax, 0.39, 0.23, 0.16, 0.26, "Dual-View Stack", "Missing-metadata masking\n6-token fusion Transformer\nval-fit logistic stacking\nTemperature-scaled risk", fc="#FFFFFF", ec=OI["blue"], lw=1.05)
     ax.text(0.47, 0.135, "Tier-A training only\n(MRA-MIDAS, DDI, DDI-2\n100% outside training)", ha="center", va="center", fontsize=4.6, color=OI["gray"], linespacing=1.22)
 
-    _box(ax, 0.59, 0.44, 0.17, 0.39, "Adaptive Conformal", "Exact Vovk quantile $S_{(k)}$\n" + r"$\alpha_{\mathrm{fn}}$ = 0.05  |  $\alpha_{\mathrm{fp}}$ = 0.15" + "\n\n• Label-free WCP (ESS)\n• IPW-audit ACI (π=10–20%)\n• 50% site-cal Mondrian\n• 5-fold CV+ if mal. n < 19", fc=OI["safe_tint"], ec=OI["green"], title_color="#005F45", lw=1.05)
+    _box(ax, 0.59, 0.44, 0.17, 0.39, "Adaptive Conformal", "Exact Vovk quantile $S_{(k)}$\n" + r"$\alpha_{\mathrm{fn}}$ = 0.05  |  $\alpha_{\mathrm{fp}}$ = 0.15" + "\n\n• Label-free WCP (ESS)\n• Unclipped IPW-ACI\n  " + r"($\alpha_t \leq 0 \rightarrow q_1 = 1$)" + "\n• 50% site-cal Mondrian", fc=OI["safe_tint"], ec=OI["green"], title_color="#005F45", lw=1.05)
     _box(ax, 0.59, 0.26, 0.17, 0.11, "Low-Risk Monitor", "Prediction set = {benign}", fc="#FFFFFF", ec=OI["green"], title_color="#005F45", body_size=4.6)
     _box(ax, 0.59, 0.14, 0.17, 0.10, "Abstain / Refer", r"Set = {benign, malignant} / $\emptyset$", fc=OI["warn_tint"], ec=OI["orange"], title_color="#9C6500", body_size=4.6)
     _box(ax, 0.59, 0.02, 0.17, 0.10, "High-Risk Biopsy", "Prediction set = {malignant}", fc=OI["alert_tint"], ec=OI["vermilion"], title_color=OI["vermilion"], body_size=4.6)
 
     _box(ax, 0.80, 0.64, 0.175, 0.21, "Dermoscopic Checklists", "7-point (non-acral) |\nBRAAFF (acral)\nBootstrapped Platt 95% CIs\nGated off if clinical-only", fc="#FFFFFF", ec=OI["purple"], title_color="#7A3E60")
     _box(ax, 0.80, 0.36, 0.175, 0.21, "Reference Retrieval", "Whitened nearest-3 bank\nBiopsy-proven train cases\n10th-pct similarity cutoff\nTransparent FST flag", fc="#FFFFFF", ec=OI["sky"], title_color="#00588A")
-    _box(ax, 0.80, 0.08, 0.175, 0.21, "Category-Routed RAG", "Source-locked NCCN / AAD\n0% wrong-cancer bleed\n0% benign surgical prose\nExtractive verbatim quotes", fc="#FFFFFF", ec=OI["gray"], title_color="#222222")
+    _box(ax, 0.80, 0.08, 0.175, 0.21, "Category-Routed RAG", "Source-locked NCCN / AAD\n0% query cancer bleed\nExtractive verbatim quotes\n(benign PDFs needed)", fc="#FFFFFF", ec=OI["gray"], title_color="#222222")
 
     _arrow(ax, 0.16, 0.73, 0.20, 0.73)
     _arrow(ax, 0.16, 0.41, 0.20, 0.41)
@@ -139,7 +139,7 @@ def generate_fig2_external_conformal_and_adaptation(stats: dict) -> None:
         ("Standalone DermFM", stats["backbones"]["dermfm_zero"], OI["blue"], "bb"),
         ("DermLIP-PanDerm", stats["backbones"]["dermlip_panderm"], OI["green"], "bb"),
         ("DINOv2 ViT-B/14", stats["backbones"]["dinov2_vitb14"], OI["orange"], "bb"),
-        ("Clin.-Spec. Blend", em["clin_spec_blend"], OI["purple"], "ens"),
+        ("Val. Logistic Stack", em["val_logistic_stack"], OI["purple"], "ens"),
     ]
     cohorts = [("OVERALL", "Overall\n(N=2,238)"), ("FST_IV_VI", "FST IV–VI\n(N=218)"), ("ACRAL_GLABROUS", "Acral\n(N=113)")]
     x_base = np.arange(len(cohorts))
@@ -169,8 +169,8 @@ def generate_fig2_external_conformal_and_adaptation(stats: dict) -> None:
     ax_a.legend(handles=h1, frameon=True, facecolor="#FFFFFF", framealpha=0.92, edgecolor="none", ncol=3, loc="upper center", bbox_to_anchor=(0.5, 1.01), handletextpad=0.3, columnspacing=0.6, fontsize=4.2)
     ax_a.spines["top"].set_visible(False); ax_a.spines["right"].set_visible(False)
 
-    # Panel b: Split cleanly into Static Calibration Budget (left) + Streaming Online ACI Feedback Regimes (right)
-    sub_b = gs[0, 1].subgridspec(1, 2, wspace=0.14, width_ratios=[1.55, 1.0])
+    # Panel b: Split cleanly into Static Calibration Budget (left) + Multi-Cohort Streaming ACI Sensitivity ± SD (right)
+    sub_b = gs[0, 1].subgridspec(1, 2, wspace=0.14, width_ratios=[1.22, 1.38])
     ax_b1 = fig.add_subplot(sub_b[0, 0])
     ax_b2 = fig.add_subplot(sub_b[0, 1], sharey=ax_b1)
     curve = stats["tier_b_conformal_transfer_and_adaptation"]["low_shot_adaptation_curve"]
@@ -205,25 +205,31 @@ def generate_fig2_external_conformal_and_adaptation(stats: dict) -> None:
     ax_b1.legend(frameon=True, facecolor="#FFFFFF", framealpha=0.92, edgecolor="none", ncol=1, loc="center right", bbox_to_anchor=(0.99, 0.56), fontsize=3.6, handlelength=1.1)
     ax_b1.spines["top"].set_visible(False); ax_b1.spines["right"].set_visible(False)
 
-    # Dedicated streaming ACI strip (MRA-MIDAS, n=960 stream, d=10, gamma=0.01)
-    fb = sh["online_aci_feedback_regimes"]["MRA_MIDAS"]
-    fb_items = [
-        ("Naive\nπ=0", fb["naive_selective"]),
-        ("IPW\n10%", fb["ipw_audit_10pct"]),
-        ("IPW\n20%", fb["ipw_audit_20pct"]),
-        ("Oracle\n(UB)", fb["oracle"]),
+    # Dedicated multi-cohort streaming ACI strip (unclipped, d=10, gamma=0.01, ± SD across 20 permutations)
+    aci_cohorts = [
+        ("Pooled\n(2,261)", "TIER_B_POOLED"),
+        ("MRA\n(960)", "MRA_MIDAS"),
+        ("DDI\n(656)", "DDI"),
+        ("DDI-2\n(645)", "DDI2"),
     ]
-    xf = np.arange(len(fb_items))
-    s_mu = [100.0 * d["sensitivity_mean"] for _, d in fb_items]
-    sp_mu = [100.0 * d["specificity_mean"] for _, d in fb_items]
-    ax_b2.bar(xf - 0.18, s_mu, width=0.34, color=OI["blue"], edgecolor="#222222", lw=0.35, label="Sens.")
-    ax_b2.bar(xf + 0.18, sp_mu, width=0.34, color=OI["sky"], edgecolor="#222222", lw=0.35, label="Spec.")
+    regimes = [
+        ("Naive π=0", "naive_selective", OI["light_gray"]),
+        ("IPW 10%", "ipw_audit_10pct", OI["orange"]),
+        ("IPW 20%", "ipw_audit_20pct", OI["blue"]),
+        ("Oracle (UB)", "oracle", OI["green"]),
+    ]
+    xf = np.arange(len(aci_cohorts))
+    bw = 0.19
+    for r_i, (r_lbl, r_key, r_col) in enumerate(regimes):
+        mu_r = [100.0 * sh["online_aci_feedback_regimes"][ck][r_key]["sensitivity_mean"] for _, ck in aci_cohorts]
+        sd_r = [100.0 * sh["online_aci_feedback_regimes"][ck][r_key]["sensitivity_sd"] for _, ck in aci_cohorts]
+        ax_b2.bar(xf + (r_i - 1.5) * bw, mu_r, width=bw, yerr=sd_r, capsize=1.2, error_kw=dict(lw=0.55, ecolor="#222222"), color=r_col, edgecolor="#222222", lw=0.32, label=r_lbl)
     ax_b2.axhline(95.0, color="#666666", lw=0.6, ls=":")
-    ax_b2.set_xticks(xf, [lbl for lbl, _ in fb_items], fontsize=3.9)
-    ax_b2.set_xlabel("ACI stream (n=960, d=10)", fontsize=4.8)
+    ax_b2.set_xticks(xf, [lbl for lbl, _ in aci_cohorts], fontsize=3.7)
+    ax_b2.set_xlabel("Unclipped ACI sens. ± SD (d=10)", fontsize=4.6)
     ax_b2.tick_params(axis="y", labelleft=False)
     ax_b2.grid(axis="y", color="#EAEAEA", lw=0.5)
-    ax_b2.legend(frameon=True, facecolor="#FFFFFF", framealpha=0.92, edgecolor="none", loc="lower right", fontsize=3.6, handlelength=0.8)
+    ax_b2.legend(frameon=True, facecolor="#FFFFFF", framealpha=0.92, edgecolor="none", ncol=2, loc="lower center", bbox_to_anchor=(0.5, 0.01), fontsize=3.25, handlelength=0.7, columnspacing=0.45)
     ax_b2.spines["top"].set_visible(False); ax_b2.spines["right"].set_visible(False)
 
     # Panel c: Pareto curves (alpha_fn sweep)
@@ -363,27 +369,30 @@ def generate_fig3_vlm_fair_benchmark(stats: dict) -> None:
     ax_b.set_title("b", loc="left", fontweight="bold", fontsize=9, x=-0.16)
     ax_b.spines["top"].set_visible(False); ax_b.spines["right"].set_visible(False)
 
-    # Panel c: Powered Subgroups (N=500) + Nested 120 Multi-Vendor Comparison
+    # Panel c: Powered Subgroups (N=500) + Nested 120 Multi-Vendor Comparison (both MedGemma lp & vb shown!)
     ax_c = axes[2]
     n120 = v500["nested_120_4way"]
+    c_fst = v500["cohorts_500"]["FST_IV_VI_218"]
+    c_acr = v500["cohorts_500"]["ACRAL_113"]
     groups_c = [
-        ("All\n(500)", ov5["p_mal_ensemble"]["auroc"], ov5["medgemma_4b_it_logprob"]["auroc"], ov5["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
-        ("IV–VI\n(218)", v500["cohorts_500"]["FST_IV_VI_218"]["p_mal_ensemble"]["auroc"], v500["cohorts_500"]["FST_IV_VI_218"]["medgemma_4b_it_logprob"]["auroc"], v500["cohorts_500"]["FST_IV_VI_218"]["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
-        ("Acral\n(113)", v500["cohorts_500"]["ACRAL_113"]["p_mal_ensemble"]["auroc"], v500["cohorts_500"]["ACRAL_113"]["medgemma_4b_it_logprob"]["auroc"], v500["cohorts_500"]["ACRAL_113"]["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
-        ("Nest.\n(120)", n120["p_mal_ensemble"]["auroc"], n120["medgemma_4b_it_logprob"]["auroc"], n120["qwen2_5_vl_7b_logprob"]["auroc"], n120["gemini_3_5_flash_verbal"]["auroc"]),
+        ("All\n(500)", ov5["p_mal_ensemble"]["auroc"], ov5["medgemma_4b_it_logprob"]["auroc"], ov5["medgemma_4b_it_verbal"]["auroc"], ov5["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
+        ("IV–VI\n(218)", c_fst["p_mal_ensemble"]["auroc"], c_fst["medgemma_4b_it_logprob"]["auroc"], c_fst["medgemma_4b_it_verbal"]["auroc"], c_fst["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
+        ("Acral\n(113)", c_acr["p_mal_ensemble"]["auroc"], c_acr["medgemma_4b_it_logprob"]["auroc"], c_acr["medgemma_4b_it_verbal"]["auroc"], c_acr["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
+        ("Nest.\n(120)", n120["p_mal_ensemble"]["auroc"], n120["medgemma_4b_it_logprob"]["auroc"], n120["medgemma_4b_it_verbal"]["auroc"], n120["qwen2_5_vl_7b_logprob"]["auroc"], n120["gemini_3_5_flash_verbal"]["auroc"]),
     ]
     xc = np.arange(len(groups_c))
-    w = 0.20
-    ax_c.bar(xc - 1.5 * w, [g[1] for g in groups_c], width=w, color=OI["blue"], edgecolor="#222222", lw=0.35, label="Ensemble")
-    ax_c.bar(xc - 0.5 * w, [g[2] for g in groups_c], width=w, color=OI["orange"], edgecolor="#222222", lw=0.35, label="MedGemma (lp)")
-    ax_c.bar(xc + 0.5 * w, [g[3] for g in groups_c], width=w, color=OI["vermilion"], edgecolor="#222222", lw=0.35, label="Qwen-7B (lp)")
-    ax_c.bar([3 + 1.5 * w], [groups_c[3][4]], width=w, color=OI["green"], edgecolor="#222222", lw=0.35, label="Gemini 3.5 F.")
+    w = 0.165
+    ax_c.bar(xc - 2.0 * w, [g[1] for g in groups_c], width=w, color=OI["blue"], edgecolor="#222222", lw=0.32, label="Ensemble")
+    ax_c.bar(xc - 1.0 * w, [g[2] for g in groups_c], width=w, color=OI["orange"], edgecolor="#222222", lw=0.32, label="MedGemma (lp)")
+    ax_c.bar(xc + 0.0 * w, [g[3] for g in groups_c], width=w, color=OI["purple"], edgecolor="#222222", lw=0.32, label="MedGemma (vb)")
+    ax_c.bar(xc + 1.0 * w, [g[4] for g in groups_c], width=w, color=OI["vermilion"], edgecolor="#222222", lw=0.32, label="Qwen-7B (lp)")
+    ax_c.bar([3 + 2.0 * w], [groups_c[3][5]], width=w, color=OI["green"], edgecolor="#222222", lw=0.32, label="Gemini 3.5 F.")
     ax_c.axhline(0.5, color="#888888", lw=0.6, ls=":")
     ax_c.set_xticks(xc, [g[0] for g in groups_c], fontsize=4.3)
     ax_c.set_ylabel("AUROC")
-    ax_c.set_ylim(0.35, 1.07)
+    ax_c.set_ylim(0.35, 1.11)
     ax_c.grid(axis="y", color="#EAEAEA", lw=0.5)
-    ax_c.legend(frameon=False, ncol=2, loc="upper left", fontsize=3.45, handlelength=0.75, columnspacing=0.45)
+    ax_c.legend(frameon=False, ncol=2, loc="upper left", fontsize=3.25, handlelength=0.7, columnspacing=0.4)
     ax_c.set_title("c", loc="left", fontweight="bold", fontsize=9, x=-0.18)
     ax_c.spines["top"].set_visible(False); ax_c.spines["right"].set_visible(False)
 
@@ -466,7 +475,7 @@ def generate_fig4_pipeline_audits(stats: dict) -> None:
     rt_b = r2["category_routed"]["non_3class_72_cases"]["low_risk_monitor_benign"]
     rag = stats["rag_faithfulness_audit_120"]
 
-    rl = ["Q→G\nPrec.@4", "Wrong\nbleed", "Benign\ninv. prose", "Llama\nverb."]
+    rl = ["Q→G\nPrec.@4", "Wrong\nbleed", "Benign\nsurg. kw", "Llama\nverb."]
     v_unf = [100.0 * u_q["precision_at_4"], 100.0 * u_q["wrong_cancer_bleed_rate"], 100.0 * u_b["invasive_term_rate"], 100.0 * rag["first_pass_verbatim_substring_pass_rate"]]
     v_rt = [100.0 * rt_q["precision_at_4"], 100.0 * rt_q["wrong_cancer_bleed_rate"], 100.0 * rt_b["invasive_term_rate"], 100.0]
     xr = np.arange(len(rl))

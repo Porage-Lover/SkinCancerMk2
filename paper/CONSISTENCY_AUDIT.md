@@ -5,15 +5,15 @@
 ## 1. Word-Count Limits
 | Section | Words | Limit | Status |
 | :--- | :---: | :---: | :---: |
-| Title | 18 | ≤ 18 | PASS |
-| Abstract | 196 | ≤ 200 | PASS |
-| Main Text (Intro + Results + Discussion) | 3752 | ≤ 4,000 | PASS |
-| — Introduction | 395 | — | — |
-| — Results | 2936 | — | — |
-| — Discussion | 421 | — | — |
+| Title | 14 | ≤ 18 | PASS |
+| Abstract | 190 | ≤ 200 | PASS |
+| Main Text (Intro + Results + Discussion) | 3963 | ≤ 4,000 | PASS |
+| — Introduction | 403 | — | — |
+| — Results | 3129 | — | — |
+| — Discussion | 431 | — | — |
 
 ## 2. Automated Numeric Verification (`paper_stats_verified.json`)
-- **Checks evaluated:** 233
+- **Checks evaluated:** 252
 - **Numeric mismatches (`manuscript.md`):** 0
 - **Numeric mismatches (`manuscript.tex`):** 0
 
@@ -29,6 +29,7 @@
 
 ## 5. Publication Figures, PDF & Frozen Artifacts
 - All 4 PDF+PNG figure pairs present: PASS
-- `manuscript.pdf`: PASS (354,263 bytes)
+- `manuscript.pdf`: PASS (360,563 bytes)
+- PDF text extraction (CITL signs & headline ACI): PASS
 - Frozen weights + retrained MONET MLP present: PASS
 - Study caches (`flash` / `lite`): 120/120, 120/120 (PASS)

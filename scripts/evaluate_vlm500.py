@@ -7,6 +7,7 @@ from typing import Any, Optional
 
 import numpy as np
 import pandas as pd
+from scipy.stats import binomtest, pearsonr, spearmanr
 from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.model_selection import StratifiedGroupKFold
 
@@ -151,6 +152,86 @@ def main() -> int:
         "benign_below_2nd_mal": int(np.sum(acr_ben_sorted <= acr_mal_sorted[1])),
     }
 
+    # Exact MedGemma-4B-IT ACRAL_113 CV+ coverage diagnostic (explains 88.0% / 3 FN at alpha_fn=0.05)
+    mg_acr_sub = merged[merged["anatomical_domain"] == "ACRAL_GLABROUS"].dropna(subset=["medgemma_4b_it_logprob"]).copy()
+    mg_y = mg_acr_sub["malignancy_binary"].to_numpy(dtype=np.int64)
+    mg_s = mg_acr_sub["medgemma_4b_it_logprob"].to_numpy(dtype=np.float64)
+    mg_g = mg_acr_sub["patient_uid"].astype(str).to_numpy()
+    mg_sgkf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42)
+    mg_fold_details = []
+    mg_total_fn = 0
+    for f_i, (tr_idx, va_idx) in enumerate(mg_sgkf.split(mg_s, mg_y, mg_g)):
+        ms = np.sort(1.0 - mg_s[tr_idx][mg_y[tr_idx] == 1])
+        k_val = int(math.ceil((len(ms) + 1) * 0.95))
+        q1_val = 1.0 if k_val > len(ms) else float(ms[k_val - 1])
+        va_mal_idx = va_idx[mg_y[va_idx] == 1]
+        va_fn = int(np.sum((1.0 - mg_s[va_mal_idx]) > q1_val))
+        mg_total_fn += va_fn
+        mg_fold_details.append(
+            {
+                "fold": int(f_i),
+                "n_train_mal": int(len(ms)),
+                "vovk_k": int(k_val),
+                "q1": q1_val,
+                "cutoff_p_mal": float(1.0 - q1_val),
+                "n_val_mal": int(len(va_mal_idx)),
+                "val_fn": va_fn,
+                "val_mal_p_logprob_sorted": [float(x) for x in np.sort(mg_s[va_mal_idx])],
+            }
+        )
+    mg_n_mal = int(np.sum(mg_y == 1))
+    mg_binom_p = float(binomtest(mg_total_fn, mg_n_mal, p=0.05, alternative="greater").pvalue)
+    medgemma_acral_diag = {
+        "n_total": int(len(mg_acr_sub)),
+        "n_mal": mg_n_mal,
+        "total_fn": int(mg_total_fn),
+        "observed_sensitivity": float((mg_n_mal - mg_total_fn) / max(1, mg_n_mal)),
+        "theoretical_binomial_sd_alpha05": float(math.sqrt(0.95 * 0.05 / max(1, mg_n_mal))),
+        "one_sided_binomial_p_gt_005": mg_binom_p,
+        "lowest_5_malignant_p_logprob": [float(x) for x in np.sort(mg_s[mg_y == 1])[:5]],
+        "folds": mg_fold_details,
+    }
+
+    # Optional native bfloat16 vs 4-bit NF4 quantization audit (if bf16 run exists)
+    bf16_audit: Optional[dict[str, Any]] = None
+    bf16_path = PROCESSED_DIR / "vlm500_medgemma_bf16.parquet"
+    nf4_path = PROCESSED_DIR / "vlm500_medgemma_clean.parquet"
+    if bf16_path.exists() and nf4_path.exists():
+        b_df = pd.read_parquet(bf16_path)
+        n_df = pd.read_parquet(nf4_path)
+        jn = pool[["lesion_uid", "malignancy_binary", "fst_stratum", "anatomical_domain"]].merge(
+            b_df[["lesion_uid", "p_logprob", "p_verbal", "parse_ok"]].rename(
+                columns={"p_logprob": "lp_bf16", "p_verbal": "vb_bf16", "parse_ok": "ok_bf16"}
+            ),
+            on="lesion_uid",
+            how="inner",
+        ).merge(
+            n_df[["lesion_uid", "p_logprob", "p_verbal"]].rename(
+                columns={"p_logprob": "lp_nf4", "p_verbal": "vb_nf4"}
+            ),
+            on="lesion_uid",
+            how="inner",
+        )
+        bf16_audit = {
+            "n_paired": int(len(jn)),
+            "is_full_500": bool(len(jn) == 500),
+            "bf16_parse_ok_rate": float(jn["ok_bf16"].mean()),
+            "overall_lp_auroc_bf16": float(roc_auc_score(jn["malignancy_binary"], jn["lp_bf16"])),
+            "overall_lp_auroc_nf4": float(roc_auc_score(jn["malignancy_binary"], jn["lp_nf4"])),
+            "overall_lp_pearson_r": float(pearsonr(jn["lp_bf16"], jn["lp_nf4"]).statistic),
+            "overall_lp_spearman_r": float(spearmanr(jn["lp_bf16"], jn["lp_nf4"]).statistic),
+            "overall_vb_auroc_bf16": float(roc_auc_score(jn["malignancy_binary"], jn["vb_bf16"])),
+            "overall_vb_auroc_nf4": float(roc_auc_score(jn["malignancy_binary"], jn["vb_nf4"])),
+            "overall_vb_spearman_r": float(spearmanr(jn["vb_bf16"], jn["vb_nf4"]).statistic),
+        }
+        fst_jn = jn[jn["fst_stratum"] == "FST_IV_VI"]
+        if len(fst_jn) > 0 and fst_jn["malignancy_binary"].nunique() == 2:
+            bf16_audit["fst46_n"] = int(len(fst_jn))
+            bf16_audit["fst46_lp_auroc_bf16"] = float(roc_auc_score(fst_jn["malignancy_binary"], fst_jn["lp_bf16"]))
+            bf16_audit["fst46_lp_auroc_nf4"] = float(roc_auc_score(fst_jn["malignancy_binary"], fst_jn["lp_nf4"]))
+            bf16_audit["fst46_vb_auroc_bf16"] = float(roc_auc_score(fst_jn["malignancy_binary"], fst_jn["vb_bf16"]))
+            bf16_audit["fst46_vb_auroc_nf4"] = float(roc_auc_score(fst_jn["malignancy_binary"], fst_jn["vb_nf4"]))
+
     # Exact canonical paired comparison: DermFM-Zero (0.7794) vs Gemini 3.5 Flash (0.7332) on N=120
     sub120_d = merged[merged["in_gemini120"]].dropna(subset=["p_mal_dermfm_zero", "gemini_3_5_flash_verbal"])
     dl_dz_fl = paired_delong_test(
@@ -165,8 +246,11 @@ def main() -> int:
         "cohorts_500": {},
         "nested_120_4way": {},
         "acral_113_cvplus_tail_diagnostic": acral_cvplus_diag,
+        "medgemma_acral_cvplus_diagnostic": medgemma_acral_diag,
         "canonical_dermfm_vs_gemini_120_delong_p": float(dl_dz_fl["p_value"]),
     }
+    if bf16_audit is not None:
+        out["medgemma_bf16_vs_nf4_audit"] = bf16_audit
     for ck, sub in [
         ("OVERALL_500", merged),
         ("FST_IV_VI_218", merged[merged["fst_stratum"] == "FST_IV_VI"]),

@@ -178,6 +178,15 @@ def _load_specific_vlm(model_id: str, hf_token: Optional[str]):
     has_native_bf16 = cc_major >= 8
     compute_dt = torch.bfloat16 if has_native_bf16 else torch.float16
 
+    # Check MPS (Apple Silicon) when CUDA is absent
+    if not torch.cuda.is_available() and torch.backends.mps.is_available() and "medgemma" in ml:
+        print(f"Loading {model_id} in native bfloat16 on Apple MPS...", flush=True)
+        processor = AutoProcessor.from_pretrained(model_id, token=hf_token)
+        model = AutoModelForImageTextToText.from_pretrained(
+            model_id, token=hf_token, torch_dtype=torch.bfloat16
+        ).to("mps").eval()
+        return model, processor
+
     # Llama-3.2-11B-Vision (~22 GiB raw) always uses 4-bit NF4 on <30 GiB GPUs.
     # MedGemma-4B-IT uses native bf16 on Ampere+/L4/A100, and fp16 (or NF4 if <14 GiB) on T4.
     if ("llama-3.2" in ml and "11b" in ml and vram_gb < 30.0) or (vram_gb > 0 and vram_gb < 12.0):
@@ -351,7 +360,7 @@ def _run_model_on_pool(
             {"role": "user", "content": [{"type": "image", "image": rgb}, {"type": "text", "text": v_user}]},
         ]
         inputs_v = _encode_chat_image_inputs(processor, msgs_v, rgb, model_id, dev)
-        gen_max = 48 if ("llama-3.2" in model_id.lower() or "mllama" in model_id.lower()) else 64
+        gen_max = 48 if ("llama-3.2" in model_id.lower() or "mllama" in model_id.lower()) else (96 if "medgemma" in model_id.lower() else 64)
         with torch.inference_mode():
             gen_ids = model.generate(**inputs_v, max_new_tokens=gen_max, do_sample=False)
         gen_trim = gen_ids[:, inputs_v["input_ids"].shape[1] :]
