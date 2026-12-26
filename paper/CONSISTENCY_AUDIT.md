@@ -7,9 +7,9 @@
 | :--- | :---: | :---: | :---: |
 | Title | 11 | ≤ 18 | PASS |
 | Abstract | 198 | ≤ 200 | PASS |
-| Main Text (Intro + Results + Discussion) | 3997 | ≤ 4,000 | PASS |
+| Main Text (Intro + Results + Discussion) | 3998 | ≤ 4,000 | PASS |
 | — Introduction | 267 | — | — |
-| — Results | 3295 | — | — |
+| — Results | 3296 | — | — |
 | — Discussion | 435 | — | — |
 
 ## 2. Automated Numeric Verification (`paper_stats_verified.json`)
@@ -25,11 +25,11 @@
 - Garbled copy-edit typos: 0 
 
 ## 4. BibTeX Citation Integrity
-- Unique `\cite{}` keys: 27 | `references.bib` entries: 27 | Missing: 0 | Unused: 0 
+- Unique `\cite{}` keys: 28 | `references.bib` entries: 28 | Missing: 0 | Unused: 0 
 
 ## 5. Publication Figures, PDF & Frozen Artifacts
 - All 4 PDF+PNG figure pairs present: PASS
-- `manuscript.pdf`: PASS (430,862 bytes)
+- `manuscript.pdf`: PASS (467,391 bytes)
 - PDF text extraction (CITL signs & headline ACI): PASS
 - Frozen weights + retrained MONET MLP present: PASS
 - Study caches (`flash` / `lite`): 120/120, 120/120 (PASS)

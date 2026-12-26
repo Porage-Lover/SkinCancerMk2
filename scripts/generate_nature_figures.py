@@ -199,28 +199,40 @@ def generate_fig1_architecture() -> None:
     _box(ax, 0.390, 0.275, 0.148, 0.240, "Dual-View Stack", "Missing-token masking\n6-token fusion Transformer\nval-fit L2 logistic stack\nTemperature-scaled risk", fc="#FFFFFF", ec=OI["blue"], lw=1.05)
     ax.text(0.464, 0.165, "Tier-A training only\n(MRA-MIDAS, DDI, DDI-2\n100% outside training)", ha="center", va="center", fontsize=5.0, color=OI["gray"], linespacing=1.2)
 
-    # Column 4 (x=0.602..0.752, padded outer x=0.592..0.762) — >=5.0 pt body + vector rule
+    # Column 4 (x=0.602..0.752, padded outer x=0.592..0.762) — >=5.0 pt body + clean separated vector rule
     _box(
         ax,
         0.602,
         0.515,
         0.150,
         0.335,
-        r"$p_\infty$-Gated Conformal",
-        "Exact Vovk quantile $S_{(k)}$\n"
-        + r"$\alpha_{\mathrm{fn}}=0.05\ |\ \alpha_{\mathrm{fp}}=0.15$"
-        + "\nUnlabeled pooled proxy:\n"
-        + r"• $\mathrm{med}(p_\infty)\leq\alpha_{\mathrm{fn}}$: WCP"
-        + "\n"
-        + r"• $\mathrm{med}(p_\infty)>\alpha_{\mathrm{fn}}$: DR-ACI"
-        + "\n\nRef.: 50% site-cal (offline)",
+        "",
+        "",
         fc=OI["safe_tint"],
         ec=OI["green"],
         title_color="#005F45",
         lw=1.05,
         body_size=5.0,
     )
-    ax.plot([0.616, 0.738], [0.562, 0.562], color=OI["green"], lw=0.55, alpha=0.55, zorder=4)
+    ax.text(0.677, 0.824, r"$p_\infty$-Gated Conformal", ha="center", va="center", fontsize=6.0, fontweight="bold", color="#005F45", zorder=4)
+    ax.text(
+        0.677,
+        0.692,
+        "Exact Vovk quantile $S_{(k)}$\n"
+        + r"$\alpha_{\mathrm{fn}}=0.05\ |\ \alpha_{\mathrm{fp}}=0.15$"
+        + "\nUnlabeled pooled proxy:\n"
+        + r"• $\mathrm{med}(p_\infty^{\mathrm{all}})\leq\alpha_{\mathrm{fn}}$: WCP"
+        + "\n"
+        + r"• $\mathrm{med}(p_\infty^{\mathrm{all}})>\alpha_{\mathrm{fn}}$: DR-ACI",
+        ha="center",
+        va="center",
+        fontsize=4.9,
+        color="#222222",
+        linespacing=1.52,
+        zorder=4,
+    )
+    ax.plot([0.616, 0.738], [0.563, 0.563], color=OI["green"], lw=0.6, alpha=0.65, zorder=4)
+    ax.text(0.677, 0.537, "Ref.: 50% site-cal (offline)", ha="center", va="center", fontsize=4.9, color="#222222", zorder=4)
     _box(ax, 0.612, 0.355, 0.140, 0.095, "Low-Risk Monitor", "Set = {benign}", fc="#FFFFFF", ec=OI["green"], title_color="#005F45", body_size=5.0)
     _box(ax, 0.612, 0.215, 0.140, 0.095, "Abstain / Refer", r"Set = {ben., mal.} / $\emptyset$", fc=OI["warn_tint"], ec=OI["orange"], title_color="#9C6500", body_size=5.0)
     _box(ax, 0.612, 0.075, 0.140, 0.095, "High-Risk Biopsy", "Set = {malignant}", fc=OI["alert_tint"], ec=OI["vermilion"], title_color=OI["vermilion"], body_size=5.0)
@@ -372,7 +384,7 @@ def generate_fig2_external_conformal_and_adaptation(stats: dict) -> None:
     ax_b1.set_ylim(-3, 105)
     ax_b1.grid(True, color="#EAEAEA", lw=0.5)
     ax_b1.set_title("b", loc="left", fontweight="bold", fontsize=9, x=-0.26, y=1.14)
-    ax_b1.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.48, 1.02), fontsize=4.55, handlelength=0.85, columnspacing=0.95, handletextpad=0.25)
+    ax_b1.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.48, 1.02), fontsize=4.5, handlelength=0.85, columnspacing=0.95, handletextpad=0.25, labelspacing=0.65, markerscale=0.82)
     ax_b1.spines["top"].set_visible(False); ax_b1.spines["right"].set_visible(False)
 
     # Dedicated streaming shift control strip: dot-and-whisker markers (no truncated bars!)
@@ -418,7 +430,7 @@ def generate_fig2_external_conformal_and_adaptation(stats: dict) -> None:
     ax_b2.set_ylabel("Sensitivity ± SD (%)", fontsize=5.6)
     ax_b2.set_ylim(64, 101.5)
     ax_b2.grid(axis="y", color="#EAEAEA", lw=0.5)
-    ax_b2.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.02), fontsize=4.7, handlelength=0.8, columnspacing=0.45, handletextpad=0.25)
+    ax_b2.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.02), fontsize=4.6, handlelength=0.8, columnspacing=0.85, handletextpad=0.28)
     ax_b2.spines["top"].set_visible(False); ax_b2.spines["right"].set_visible(False)
 
     # Panel c: Pareto curves (alpha_fn sweep 0.01–0.20; Standalone DermFM-Zero — NO clipping!)
@@ -507,20 +519,19 @@ def generate_fig2_external_conformal_and_adaptation(stats: dict) -> None:
     ax_d2.plot(pts, pdca["2pct"]["bayes_nb"], color=OI["vermilion"], lw=0.85, ls="--", label="Prior-shift 2%")
     ax_d2.plot(pts, pdca["2pct"]["treat_all_nb"], color=OI["vermilion"], lw=0.65, ls=":", alpha=0.85)
     ax_d2.plot([], [], color="#444444", lw=0.8, ls=":", label="Treat all (dotted)")
-    ax_d2.axhline(0.0, color="#000000", lw=0.7)
-    ax_d2.text(0.197, 0.010, "Treat none", ha="right", va="bottom", fontsize=4.8, color="#222222")
+    ax_d2.axhline(0.0, color="#000000", lw=0.7, label="Treat none (solid)")
     ax_d2.set_xlabel("Threshold prob. ($p_t$)", fontsize=5.8); ax_d2.set_ylabel("Net clinical benefit", fontsize=5.8)
     ax_d2.set_xlim(0.02, 0.20); ax_d2.set_ylim(-0.14, 0.54)
     ax_d2.grid(True, color="#EAEAEA", lw=0.5)
-    ax_d2.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.45, 1.01), fontsize=4.6, handlelength=1.0, columnspacing=0.4, handletextpad=0.25)
+    ax_d2.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.48, 1.01), fontsize=4.5, handlelength=1.0, columnspacing=0.80, handletextpad=0.25)
     ax_d2.spines["top"].set_visible(False); ax_d2.spines["right"].set_visible(False)
 
     _save(fig, "fig2_external_conformal_and_adaptation")
 
 
 def generate_fig3_vlm_fair_benchmark(stats: dict) -> None:
-    fig, axes = plt.subplots(1, 3, figsize=(180 / 25.4, 72 / 25.4), gridspec_kw={"width_ratios": [1.05, 1.25, 1.15]})
-    plt.subplots_adjust(wspace=0.38, top=0.74)
+    fig, axes = plt.subplots(1, 3, figsize=(180 / 25.4, 75 / 25.4), gridspec_kw={"width_ratios": [1.02, 1.34, 1.14]})
+    plt.subplots_adjust(wspace=0.36, top=0.70)
 
     v500 = stats["vlm500_benchmark"]
     ov5 = v500["cohorts_500"]["OVERALL_500"]
@@ -544,11 +555,11 @@ def generate_fig3_vlm_fair_benchmark(stats: dict) -> None:
     ax_a = axes[0]
     for s_arr, key, lbl, col, ls in [
         (p_ens, "p_mal_ensemble", "Ensemble", OI["blue"], "-"),
-        (p_q3, "qwen2_5_vl_3b_instruct_logprob", "Qwen-3B (lp)", OI["purple"], ":"),
-        (p_q7, "qwen2_5_vl_7b_logprob", "Qwen-7B (lp)", OI["vermilion"], "--"),
-        (p_q32, "qwen2_5_vl_32b_logprob", "Qwen-32B (lp)", OI["sky"], "-."),
-        (p_mg4, "medgemma_4b_it_logprob", "MG-4B (lp)", OI["orange"], (0, (3, 1, 1, 1))),
-        (p_mg27, "medgemma_27b_it_logprob", "MG-27B (lp)", OI["green"], (0, (5, 1))),
+        (p_q3, "qwen2_5_vl_3b_instruct_logprob", "Qwen-3B", OI["purple"], ":"),
+        (p_q7, "qwen2_5_vl_7b_logprob", "Qwen-7B", OI["vermilion"], "--"),
+        (p_q32, "qwen2_5_vl_32b_logprob", "Qwen-32B", OI["sky"], "-."),
+        (p_mg4, "medgemma_4b_it_logprob", "MG-4B", OI["orange"], (0, (3, 1, 1, 1))),
+        (p_mg27, "medgemma_27b_it_logprob", "MG-27B", OI["green"], (0, (5, 1))),
     ]:
         fpr, tpr, _ = roc_curve(y, s_arr)
         d = ov5[key]
@@ -558,8 +569,8 @@ def generate_fig3_vlm_fair_benchmark(stats: dict) -> None:
     ax_a.set_ylabel("True-positive rate (sens.)", fontsize=6.0)
     ax_a.set_xlim(-0.02, 1.02); ax_a.set_ylim(-0.02, 1.02)
     ax_a.grid(True, color="#EAEAEA", lw=0.5)
-    ax_a.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.02), fontsize=4.8, handlelength=1.1, columnspacing=0.45, handletextpad=0.25)
-    ax_a.set_title("a", loc="left", fontweight="bold", fontsize=9, x=-0.18, y=1.30)
+    ax_a.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.03), fontsize=4.7, handlelength=1.05, columnspacing=0.80, handletextpad=0.25)
+    ax_a.set_title("a", loc="left", fontweight="bold", fontsize=9, x=-0.18, y=1.36)
     ax_a.spines["top"].set_visible(False); ax_a.spines["right"].set_visible(False)
 
     # Panel b: Grouped paired bars (logprob vs verbalized) — >=5.0 pt ticks, zero MG27 collision!
@@ -594,7 +605,7 @@ def generate_fig3_vlm_fair_benchmark(stats: dict) -> None:
             ax_b.text(idx_f - bw_p / 2 - 0.02, a_lp + 2.0, f"{a_lp:.0f}", ha="center", va="bottom", fontsize=4.6)
             ax_b.text(idx_f + bw_p / 2 + 0.02, a_vb + 2.0, f"{a_vb:.0f}", ha="center", va="bottom", fontsize=4.6)
             x_tick_labels.append(f"{flbl}\n({u_lp}/{u_vb})")
-    ax_b.set_xticks(xb, x_tick_labels, fontsize=5.0)
+    ax_b.set_xticks(xb, x_tick_labels, fontsize=4.6)
     ax_b.set_xlabel("Model (unique scores: lp / vb)", fontsize=5.6)
     ax_b.set_ylabel(r"5-fold Abst. (%)  |  $\diamond$ Spec. (%)", fontsize=5.8)
     ax_b.set_ylim(0, 114)
@@ -605,8 +616,8 @@ def generate_fig3_vlm_fair_benchmark(stats: dict) -> None:
         mpatches.Patch(facecolor="#DDDDDD", edgecolor="#222222", lw=0.4, hatch="///", label="Verbalized (hatched)"),
         plt.Line2D([0], [0], marker="D", mfc="white", mec="#000000", lw=0, markersize=3.0, label="Specificity (%)"),
     ]
-    ax_b.legend(handles=leg_b, frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.02), fontsize=4.8, handlelength=0.95, columnspacing=0.55)
-    ax_b.set_title("b", loc="left", fontweight="bold", fontsize=9, x=-0.16, y=1.30)
+    ax_b.legend(handles=leg_b, frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.03), fontsize=4.7, handlelength=0.95, columnspacing=0.75)
+    ax_b.set_title("b", loc="left", fontweight="bold", fontsize=9, x=-0.16, y=1.36)
     ax_b.spines["top"].set_visible(False); ax_b.spines["right"].set_visible(False)
 
     # Panel c: Dot-and-95%-CI markers across subgroups + Nested 120 (eliminates y=0.35 bar truncation!)
@@ -662,8 +673,8 @@ def generate_fig3_vlm_fair_benchmark(stats: dict) -> None:
         plt.Line2D([0], [0], marker=mk, color=col, mec="#222222", mew=0.35, lw=0.7, markersize=4.2 if mk == "*" else 3.2, label=lbl)
         for lbl, _, col, mk in model_specs_c
     ]
-    ax_c.legend(handles=leg_handles, frameon=False, ncol=3, loc="lower center", bbox_to_anchor=(0.48, 1.02), fontsize=4.55, handlelength=0.85, columnspacing=0.38, handletextpad=0.22)
-    ax_c.set_title("c", loc="left", fontweight="bold", fontsize=9, x=-0.18, y=1.30)
+    ax_c.legend(handles=leg_handles, frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.50, 1.02), fontsize=4.5, handlelength=0.85, columnspacing=0.90, handletextpad=0.25, labelspacing=0.35)
+    ax_c.set_title("c", loc="left", fontweight="bold", fontsize=9, x=-0.18, y=1.36)
     ax_c.spines["top"].set_visible(False); ax_c.spines["right"].set_visible(False)
 
     _save(fig, "fig3_vlm_fair_benchmark")
@@ -671,7 +682,7 @@ def generate_fig3_vlm_fair_benchmark(stats: dict) -> None:
 
 def generate_fig4_pipeline_audits(stats: dict) -> None:
     fig = plt.figure(figsize=(180 / 25.4, 96 / 25.4))
-    gs = fig.add_gridspec(1, 3, wspace=0.40, width_ratios=[1.05, 1.15, 1.25])
+    gs = fig.add_gridspec(1, 3, wspace=0.38, width_ratios=[1.00, 1.32, 1.18])
 
     sub_a = gs[0, 0].subgridspec(2, 1, hspace=0.58)
     ax_a1 = fig.add_subplot(sub_a[0, 0])
@@ -682,7 +693,7 @@ def generate_fig4_pipeline_audits(stats: dict) -> None:
     xq = np.arange(len(q_cats))
     val_rates = [100.0 * med_v[k]["pass_rate"] for k, _ in q_cats]
     ax_a1.bar(xq - 0.18, [100.0 * med[k]["pass_rate"] for k, _ in q_cats], color=OI["light_gray"], width=0.35, edgecolor="#222222", lw=0.38, label="Default")
-    ax_a1.bar(xq + 0.18, val_rates, color=OI["blue"], width=0.35, edgecolor="#222222", lw=0.38, label="val-cal.")
+    ax_a1.bar(xq + 0.18, val_rates, color=OI["blue"], width=0.35, edgecolor="#222222", lw=0.38, label="Val-cal.")
     # Explicit comparison bracket between val-cal. FST I-III (x=1.18) and FST IV-VI (x=2.18)
     yb = max(val_rates[1], val_rates[2]) + 7.0
     ax_a1.plot([1.18, 1.18, 2.18, 2.18], [yb - 3.5, yb, yb, yb - 3.5], color="#222222", lw=0.65)
@@ -741,17 +752,18 @@ def generate_fig4_pipeline_audits(stats: dict) -> None:
     # Restrict chance line strictly to Macro AUROC half (x <= 1.5); lift Quarantined callout cleanly!
     ax_b.plot([-0.45, 1.5], [0.5, 0.5], color="#888888", lw=0.65, ls=":")
     ax_b.text(
-        4.0,
-        vals_b[4] + 0.13,
+        4.08,
+        vals_b[4] + 0.14,
         "Quarantined\n" + r"($n_{\mathrm{mal}}<20$)",
         ha="center",
         va="bottom",
-        fontsize=4.7,
+        fontsize=4.6,
         color=OI["vermilion"],
         style="italic",
-        bbox=dict(boxstyle="round,pad=0.12", facecolor="#FFFFFF", edgecolor="none", alpha=0.85),
+        bbox=dict(boxstyle="round,pad=0.12", facecolor="#FFFFFF", edgecolor="none", alpha=0.88),
     )
-    ax_b.set_xticks(xb, labels_b, fontsize=5.0)
+    ax_b.set_xticks(xb, labels_b, fontsize=4.5)
+    ax_b.set_xlim(-0.55, 4.60)
     ax_b.set_ylabel("Score (AUROC / rate)", fontsize=6.0)
     ax_b.set_ylim(0, 1.15)
     ax_b.set_yticks([0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
