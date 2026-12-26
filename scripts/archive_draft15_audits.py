@@ -445,9 +445,54 @@ def main() -> None:
             "referral_burden": float((tp + fp) / (tp + fn + tn + fp)),
             "fst_iv_vi_specificity": float(fst46_tn / max(1, fst46_ben)),
             "acral_specificity": float(acr_tn / max(1, acr_ben)),
+            "dca_under_floor": {
+                prev_lbl: {
+                    f"pt_{int(pt * 100):02d}": {
+                        "conformal_floor_nb": _dca_nb(tp / (tp + fn), tn / (tn + fp), prev_val, pt),
+                        "treat_all_nb": _treat_all_nb(prev_val, pt),
+                    }
+                    for pt in (0.05, 0.10, 0.15, 0.20)
+                }
+                for prev_lbl, prev_val in [
+                    ("2pct", 0.02),
+                    ("5pct", 0.05),
+                    ("10pct", 0.10),
+                    ("20pct", 0.20),
+                    ("test_52.2pct", float((tp + fn) / (tp + fn + tn + fp))),
+                ]
+            },
         }
+        # Stratified melanoma sensitivity before vs after floor (clinical, acral, FST IV-VI, Tier-B)
+        disch_base_m, disch_fl_m = [], []
+        for (_, r), fst in zip(test_df.iterrows(), _fst_list(test_df)):
+            p = float(r[col])
+            res = cal_m.predict(p, Modality(str(r["modality"])), AnatomicalDomain(str(r["anatomical_domain"])), fst)
+            d0 = (p <= res.q_hat_benign) and not ((1.0 - p) <= res.q_hat_malignant)
+            d1 = (p <= res.q_hat_benign) and not ((1.0 - p) <= max(res.q_hat_malignant, q_mel))
+            disch_base_m.append(d0)
+            disch_fl_m.append(d1)
+        db_arr = np.asarray(disch_base_m, dtype=bool)
+        df_arr = np.asarray(disch_fl_m, dtype=bool)
+        is_mel_arr = (test_df["malignancy_binary"].to_numpy(dtype=np.int64) == 1) & (test_df["dx_11class"].astype(str).to_numpy() == "mel")
+        mel_strat: dict[str, Any] = {}
+        for slbl, smask in [
+            ("clinical_only", is_mel_arr & (test_df["modality"].astype(str).str.lower().to_numpy() == "clinical")),
+            ("acral", is_mel_arr & (test_df["anatomical_domain"].astype(str).to_numpy() == "ACRAL_GLABROUS")),
+            ("fst_iv_vi", is_mel_arr & test_df["fst_clinician"].isin([4, 5, 6]).to_numpy()),
+            ("tier_b", is_mel_arr & test_df["source_dataset"].isin(tier_b_ds).to_numpy()),
+        ]:
+            n_s = int(smask.sum())
+            mel_strat[slbl] = {
+                "n": n_s,
+                "baseline_sensitivity": float((~db_arr[smask]).mean()) if n_s else None,
+                "floor_sensitivity": float((~df_arr[smask]).mean()) if n_s else None,
+                "baseline_detected": int((~db_arr[smask]).sum()),
+                "floor_detected": int((~df_arr[smask]).sum()),
+            }
+        mel_guard_out["models"][m_key]["stratified_melanoma_sensitivity"] = mel_strat
+    mel_guard_out["cal_melanoma_by_modality"] = {str(k): int(v) for k, v in cal_mel["modality"].value_counts().items()}
 
-    # 7. Asymmetric MedSAM retake gate post-gate impact on DermFM-Zero (N=2,238)
+    # 7. Asymmetric MedSAM retake gate post-gate impact across all models (N=2,238)
     vc = stats["pipeline_module_audits"]["medsam_qc_gate_extended"]["val_calibrated_gate"]
     qp, qr = vc["qc_pass"], vc["qc_reject"]
     nm_all = int(qp["n_mal"] + qr["n_mal"])
@@ -473,6 +518,91 @@ def main() -> None:
         "post_gate_referral": float((nt_all - fn_p - tn_p) / nt_all),
         "referral_delta_pp": float(100.0 * ((nt_all - fn_p - tn_p) - (nt_all - fn_b - tn_b)) / nt_all),
     }
+    asym_medsam_all: dict[str, Any] = {}
+    valcal_qc_path = ROOT / "data/processed/audit_medsam_qc_test_valcal.parquet"
+    if valcal_qc_path.exists():
+        mqc_vc = pd.read_parquet(valcal_qc_path)[["lesion_uid", "val_cal_pass"]]
+        t_vc = test_df.merge(mqc_vc, on="lesion_uid", how="left")
+        y_vc = t_vc["malignancy_binary"].to_numpy(dtype=np.int64)
+        for m_key, col in [
+            ("val_logistic_stack", "p_stack"),
+            ("dermfm_zero", "p_dermfm_zero"),
+            ("equal_logit_avg", "p_eq"),
+        ]:
+            cal_m = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=True)
+            cal_m.fit(
+                p_mal=cal_df[col].to_numpy(dtype=np.float64),
+                y_mal=cal_df["malignancy_binary"].to_numpy(dtype=np.int64),
+                modalities=[Modality(str(x)) for x in cal_df["modality"]],
+                anatomical_domains=[AnatomicalDomain(str(x)) for x in cal_df["anatomical_domain"]],
+                fst_strata=_fst_list(cal_df),
+            )
+            cal_m.fit_cross_conformal_cv_plus(
+                p_mal=tb_cal[col].to_numpy(dtype=np.float64),
+                y_mal=tb_cal["malignancy_binary"].to_numpy(dtype=np.int64),
+                patient_uids=tb_cal["patient_uid"].astype(str).tolist(),
+                modalities=[Modality(str(x)) for x in tb_cal["modality"]],
+                anatomical_domains=[AnatomicalDomain(str(x)) for x in tb_cal["anatomical_domain"]],
+                fst_strata=_fst_list(tb_cal),
+                only_underpowered_below=19,
+            )
+            d0_l, dms_l = [], []
+            for (_, r), fst in zip(t_vc.iterrows(), _fst_list(t_vc)):
+                p = float(r[col])
+                res = cal_m.predict(p, Modality(str(r["modality"])), AnatomicalDomain(str(r["anatomical_domain"])), fst)
+                d0 = (p <= res.q_hat_benign) and not ((1.0 - p) <= res.q_hat_malignant)
+                d0_l.append(d0)
+                dms_l.append(d0 and bool(r["val_cal_pass"]))
+            d0_a = np.asarray(d0_l, dtype=bool)
+            dms_a = np.asarray(dms_l, dtype=bool)
+            fn0 = int((d0_a & (y_vc == 1)).sum())
+            fn1 = int((dms_a & (y_vc == 1)).sum())
+            tn0 = int((d0_a & (y_vc == 0)).sum())
+            tn1 = int((dms_a & (y_vc == 0)).sum())
+            nm_v = int((y_vc == 1).sum())
+            nb_v = int((y_vc == 0).sum())
+            nt_v = len(y_vc)
+            asym_medsam_all[m_key] = {
+                "n_qc_reject": int((~t_vc["val_cal_pass"]).sum()),
+                "baseline_sensitivity": float(1.0 - fn0 / nm_v),
+                "post_gate_sensitivity": float(1.0 - fn1 / nm_v),
+                "baseline_fn": fn0,
+                "post_gate_fn": fn1,
+                "rescued_missed_cancers": int(fn0 - fn1),
+                "baseline_specificity": float(tn0 / nb_v),
+                "post_gate_specificity": float(tn1 / nb_v),
+                "baseline_tn": tn0,
+                "post_gate_tn": tn1,
+                "blocked_benign_discharges": int(tn0 - tn1),
+                "baseline_referral": float(1.0 - (tn0 + fn0) / nt_v),
+                "post_gate_referral": float(1.0 - (tn1 + fn1) / nt_v),
+            }
+
+    # 8. Exact all-500 residual softmax probability-mass proof for Qwen2.5-VL-32B (5-vs-6 BPE variants)
+    vlm_pool_df = pd.read_parquet(ROOT / "data/processed/vlm500_pool.parquet")[["lesion_uid", "malignancy_binary"]]
+    vlm_pred_df = pd.read_parquet(ROOT / "data/processed/vlm500_predictions.parquet").merge(vlm_pool_df, on="lesion_uid", how="inner")
+    q32 = vlm_pred_df[vlm_pred_df["model_tag"] == "qwen2_5_vl_32b"].copy()
+    y_q32 = q32["malignancy_binary"].to_numpy(dtype=np.int64)
+    p_yes_q32 = np.exp(q32["logp_yes"].to_numpy(dtype=np.float64))
+    p_no_q32 = np.exp(q32["logp_no"].to_numpy(dtype=np.float64))
+    tot_q32 = p_yes_q32 + p_no_q32
+    rem_q32 = np.maximum(0.0, 1.0 - tot_q32)
+    p_orig_q32 = q32["p_logprob"].to_numpy(dtype=np.float64)
+    p_hi_q32 = (p_yes_q32 + rem_q32) / (tot_q32 + rem_q32)
+    p_lo_q32 = p_yes_q32 / (tot_q32 + rem_q32)
+    max_shift_q32 = np.maximum(np.abs(p_hi_q32 - p_orig_q32), np.abs(p_orig_q32 - p_lo_q32))
+    qwen32b_mass_proof = {
+        "model_tag": "qwen2_5_vl_32b",
+        "n_lesions": int(len(q32)),
+        "bpe_extra_token_ids": {" YES": 14080, " NO": 5664},
+        "median_5var_softmax_mass": float(np.median(tot_q32)),
+        "min_5var_softmax_mass": float(np.min(tot_q32)),
+        "median_max_score_shift": float(np.median(max_shift_q32)),
+        "max_possible_score_shift": float(np.max(max_shift_q32)),
+        "auroc_orig": float(roc_auc_score(y_q32, p_orig_q32)),
+        "adversarial_6var_auroc_min": float(roc_auc_score(y_q32, np.where(y_q32 == 1, p_lo_q32, p_hi_q32))),
+        "adversarial_6var_auroc_max": float(roc_auc_score(y_q32, np.where(y_q32 == 1, p_hi_q32, p_lo_q32))),
+    }
 
     audit_payload = {
         "wcp_stratum_malignant_p_inf_audit": wcp_stratum_audit,
@@ -480,6 +610,8 @@ def main() -> None:
         "unguarded_vs_vovk_dr_aci_all_audits": unguarded_vs_vovk,
         "melanoma_conditional_conformal_guard": mel_guard_out,
         "asymmetric_medsam_post_gate_dermfm_zero": asym_medsam_out,
+        "asymmetric_medsam_post_gate_all_models": asym_medsam_all,
+        "vlm_qwen32b_residual_mass_proof": qwen32b_mass_proof,
         "missed_cancer_histology": {
             "test_total_malignant": int(test_df["malignancy_binary"].sum()),
             "test_total_melanoma": int((test_df["malignancy_binary"] == 1)[test_df["dx_11class"] == "mel"].sum()),

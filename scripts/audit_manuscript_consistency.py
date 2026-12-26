@@ -398,6 +398,15 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("d16_asym_medsam_spec", f"{100*stats['draft15_forensic_audits']['asymmetric_medsam_post_gate_dermfm_zero']['post_gate_specificity']:.2f}%"),
         ("d16_asym_medsam_ref", f"{100*stats['draft15_forensic_audits']['asymmetric_medsam_post_gate_dermfm_zero']['post_gate_referral']:.2f}%"),
         ("d16_tok5v6_rho", f"{stats['draft15_forensic_audits']['vlm_token_variant_5vs6_audit_60']['spearman_rho']:.4f}"),
+        # Draft 17 Val. Logistic Stack MedSAM post-gate, stratified melanoma floor + DCA, and all-500 Qwen-32B mass proof
+        ("d17_asym_medsam_stk_sens", f"{100*stats['draft15_forensic_audits']['asymmetric_medsam_post_gate_all_models']['val_logistic_stack']['post_gate_sensitivity']:.2f}%"),
+        ("d17_asym_medsam_stk_spec", f"{100*stats['draft15_forensic_audits']['asymmetric_medsam_post_gate_all_models']['val_logistic_stack']['post_gate_specificity']:.2f}%"),
+        ("d17_asym_medsam_stk_ref", f"{100*stats['draft15_forensic_audits']['asymmetric_medsam_post_gate_all_models']['val_logistic_stack']['post_gate_referral']:.2f}%"),
+        ("d17_mel_floor_clin_sens", f"{100*stats['draft15_forensic_audits']['melanoma_conditional_conformal_guard']['models']['val_logistic_stack']['stratified_melanoma_sensitivity']['clinical_only']['floor_sensitivity']:.2f}%"),
+        ("d17_mel_floor_tb_sens", f"{100*stats['draft15_forensic_audits']['melanoma_conditional_conformal_guard']['models']['val_logistic_stack']['stratified_melanoma_sensitivity']['tier_b']['floor_sensitivity']:.2f}%"),
+        ("d17_mel_floor_dca_10pct", f"+{stats['draft15_forensic_audits']['melanoma_conditional_conformal_guard']['models']['val_logistic_stack']['dca_under_floor']['10pct']['pt_10']['conformal_floor_nb']:.4f}"),
+        ("d17_q32_mass_med", f"{100*stats['draft15_forensic_audits']['vlm_qwen32b_residual_mass_proof']['median_5var_softmax_mass']:.4f}%"),
+        ("d17_q32_adv_auc_max", f"{stats['draft15_forensic_audits']['vlm_qwen32b_residual_mass_proof']['adversarial_6var_auroc_max']:.4f}"),
     ])
 
     # Component ablation at 10% audit (isolating alpha0=0.01 vs AIPW+sqrt+Bank)
