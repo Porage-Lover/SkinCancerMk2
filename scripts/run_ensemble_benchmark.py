@@ -251,6 +251,9 @@ def main() -> int:
         out: dict[str, Any] = {}
         for ck, sub in [
             ("OVERALL", test_df),
+            ("TIER_A_INTERNAL", test_df[~test_df["source_dataset"].str.lower().isin(TIER_B_LODO_DATASETS)]),
+            ("TIER_B_EXTERNAL", test_df[test_df["source_dataset"].str.lower().isin(TIER_B_LODO_DATASETS)]),
+            ("FST_I_III", test_df[test_df["fst_stratum"] == "FST_I_III"]),
             ("FST_IV_VI", test_df[test_df["fst_stratum"] == "FST_IV_VI"]),
             ("ACRAL_GLABROUS", test_df[test_df["anatomical_domain"] == "ACRAL_GLABROUS"]),
         ]:

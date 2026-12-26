@@ -50,14 +50,14 @@ def _extract_yes_no_logprob(logits_1d: torch.Tensor, tokenizer: Any) -> tuple[fl
     log_probs = torch.log_softmax(logits_1d.float(), dim=-1).cpu().numpy()
     yes_ids: set[int] = set()
     no_ids: set[int] = set()
-    for variant in ("Yes", "yes", "YES", " Yes", " yes"):
+    for variant in ("Yes", "yes", "YES", " Yes", " yes", " YES"):
         toks = tokenizer.encode(variant, add_special_tokens=False)
         if toks:
-            yes_ids.add(int(toks[-1]))
-    for variant in ("No", "no", "NO", " No", " no"):
+            yes_ids.add(int(toks[0]))
+    for variant in ("No", "no", "NO", " No", " no", " NO"):
         toks = tokenizer.encode(variant, add_special_tokens=False)
         if toks:
-            no_ids.add(int(toks[-1]))
+            no_ids.add(int(toks[0]))
     # Ensure disjoint sets
     overlap = yes_ids & no_ids
     yes_ids -= overlap
@@ -404,8 +404,8 @@ def _run_model_on_pool(
         ]
         inputs_v = _encode_chat_image_inputs(processor, msgs_v, rgb, model_id, dev)
         ml_lower = model_id.lower()
-        use_stop_brace = ("medgemma" in ml_lower) or ("qwen2.5-vl-32b" in ml_lower)
-        gen_max = 48 if ("llama-3.2" in ml_lower or "mllama" in ml_lower) else (160 if use_stop_brace else 64)
+        use_stop_brace = ("medgemma" in ml_lower) or ("qwen2.5-vl" in ml_lower)
+        gen_max = 48 if ("llama-3.2" in ml_lower or "mllama" in ml_lower) else 160
         with torch.inference_mode():
             if use_stop_brace:
                 try:

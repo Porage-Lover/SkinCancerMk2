@@ -148,6 +148,11 @@ class ModelRegistry:
                     fusion.load_state_dict(ckpt["fusion_state_dict"], strict=True)
                 if "qc_mlp_state_dict" in ckpt:
                     qc_mlp.load_state_dict(ckpt["qc_mlp_state_dict"], strict=True)
+                retrained_monet_path = DEFAULT_WEIGHTS_DIR / f"qc_artifact_mlp_{backbone_id.value}_retrained.pt"
+                if retrained_monet_path.exists():
+                    monet_ckpt = torch.load(retrained_monet_path, map_location=self.device, weights_only=False)
+                    if "qc_mlp_state_dict" in monet_ckpt:
+                        qc_mlp.load_state_dict(monet_ckpt["qc_mlp_state_dict"], strict=True)
                 if "concepts_state_dict" in ckpt:
                     concepts.load_state_dict(ckpt["concepts_state_dict"], strict=True)
                 if "backbone_lora_state_dict" in ckpt and ckpt["backbone_lora_state_dict"]:

@@ -348,8 +348,22 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         # Internal Tier-A high-ESS positive control + shifted gate diagnostics
         ("eg_ta_pos_ess_pct", f"{100*tav['high_ess_positive_control_milk10k_test']['ess_ratio_all']:.1f}%"),
         ("eg_ta_pos_abst", f"{100*tav['high_ess_positive_control_milk10k_test']['wcp_label_free']['abstention_rate']:.2f}%"),
+        ("eg_ta_pos_pinf", f"{tav['high_ess_positive_control_milk10k_test']['median_p_inf']:.4f}"),
         ("eg_ta_d7_ess_pct", f"{100*tav['wcp']['ess_ratio_all']:.1f}%"),
         ("eg_ta_d7_abst", f"{100*tav['wcp']['wcp_label_free']['abstention_rate']:.2f}%"),
+        ("eg_ta_d7_pinf", f"{tav['wcp']['median_p_inf']:.4f}"),
+        ("wcp_mra_pinf", f"{wm['median_p_inf']:.4f}"),
+        ("wcp_pooled_pinf", f"{wp['median_p_inf']:.4f}"),
+        ("wcp_ddi_pinf", f"{wd['median_p_inf']:.4f}"),
+        ("wcp_ddi2_pinf", f"{wd2['median_p_inf']:.4f}"),
+        ("eg_ddi2_10_q1_frz", f"{eg['DDI2']['routed']['audit_10pct']['q1_max_consecutive_freeze_mean']:.1f}"),
+        ("eg_pooled_10_q1_frz", f"{eg['TIER_B_POOLED']['routed']['audit_10pct']['q1_max_consecutive_freeze_mean']:.1f}"),
+        ("v500_tierb_ens_auc", f"{vm['tier_split_500']['TIER_B_EXTERNAL_303']['p_mal_ensemble']['auroc']:.4f}"),
+        ("v500_tierb_q7_auc", f"{vm['tier_split_500']['TIER_B_EXTERNAL_303']['qwen2_5_vl_7b_logprob']['auroc']:.4f}"),
+        ("t1_tierb_dz_auc", f"{em['standalone_dermfm_zero']['TIER_B_EXTERNAL']['auroc']:.4f}"),
+        ("t1_tierb_stk_auc", f"{em['val_logistic_stack']['TIER_B_EXTERNAL']['auroc']:.4f}"),
+        ("t1_fst13_dz_auc", f"{em['standalone_dermfm_zero']['FST_I_III']['auroc']:.4f}"),
+        ("t1_fst13_stk_auc", f"{em['val_logistic_stack']['FST_I_III']['auroc']:.4f}"),
     ])
 
     # Component ablation at 10% audit (isolating alpha0=0.01 vs AIPW+sqrt+Bank)
@@ -489,11 +503,12 @@ def main() -> int:
         for m in re.finditer(r"strong\s+ong|guarantee\s+ntee|\btratified\b|¹1", md_text + "\n" + tex_text, re.I)
     ]
 
-    # 5. BibTeX citation verification
+    # 5. BibTeX citation verification (also assert ZERO unused bib entries!)
     bib_keys = set(re.findall(r"@\w+\{([^,]+),", bib_text))
     cite_blocks = re.findall(r"\\cite[a-zA-Z]*\{([^}]+)\}", tex_text)
     cited_keys = {k.strip() for blk in cite_blocks for k in blk.split(",") if k.strip()}
     missing_bib = sorted(cited_keys - bib_keys)
+    unused_bib = sorted(bib_keys - cited_keys)
 
     # 6. Figures, PDF, weights & caches
     fig_stems = [
@@ -517,7 +532,7 @@ def main() -> int:
             reader = pypdf.PdfReader(str(pdf_path))
             pdf_txt = "\n".join((p.extract_text() or "") for p in reader.pages)
             pdf_txt_norm = pdf_txt.replace("\u2212", "-").replace("–", "-")
-            for tok in ["-1.106", "-1.205", "95.53", "98.97", "96.09", "0.6140", "0.6495", "30.7%"]:
+            for tok in ["-1.106", "-1.205", "95.53", "98.97", "96.27", "0.6140", "0.6495", "30.7%", "0.0379", "304.2"]:
                 if tok not in pdf_txt_norm:
                     pdf_missing_tokens.append(tok)
         except Exception as exc:
@@ -535,7 +550,7 @@ def main() -> int:
     tex_pct_ok = len(unescaped_pct_lines) == 0
     hygiene_ok = zero_pending_ok and not leaks_main and not leaks_methods_md and not leaks_methods_tex and not typo_hits
     figs_ok = all(ex and sz > 10000 for ex, sz in fig_status.values())
-    all_ok = wc_ok and num_ok and tex_pct_ok and hygiene_ok and (len(missing_bib) == 0) and figs_ok and pdf_ok and pdf_extract_ok and weights_ok and cache_ok
+    all_ok = wc_ok and num_ok and tex_pct_ok and hygiene_ok and (len(missing_bib) == 0) and (len(unused_bib) == 0) and figs_ok and pdf_ok and pdf_extract_ok and weights_ok and cache_ok
 
     lines = [
         "# Manuscript Consistency Audit Report",
@@ -572,7 +587,7 @@ def main() -> int:
         f"- Garbled copy-edit typos: {len(typo_hits)} {typo_hits if typo_hits else ''}",
         "",
         "## 4. BibTeX Citation Integrity",
-        f"- Unique `\\cite{{}}` keys: {len(cited_keys)} | `references.bib` entries: {len(bib_keys)} | Missing: {len(missing_bib)}",
+        f"- Unique `\\cite{{}}` keys: {len(cited_keys)} | `references.bib` entries: {len(bib_keys)} | Missing: {len(missing_bib)} | Unused: {len(unused_bib)} {unused_bib if unused_bib else ''}",
         "",
         "## 5. Publication Figures, PDF & Frozen Artifacts",
         f"- All 4 PDF+PNG figure pairs present: {'PASS' if figs_ok else 'FAIL'}",

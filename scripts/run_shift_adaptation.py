@@ -164,26 +164,22 @@ def main() -> int:
     print(
         f"  [Tier-A +Ctrl] MILK10k cal->test: dom_AUC={tier_a_high_ess_ctrl['domain_clf_auroc']:.3f} "
         f"ESS={tier_a_high_ess_ctrl['ess_source_all']:.1f} ({100*tier_a_high_ess_ctrl['ess_ratio_all']:.1f}%) "
+        f"med_p_inf={tier_a_high_ess_ctrl['median_p_inf']:.4f} "
         f"WCP_abst={100*tier_a_high_ess_ctrl['wcp_label_free']['abstention_rate']:.2f}% "
         f"sens={100*tier_a_high_ess_ctrl['wcp_label_free']['sensitivity']:.2f}% "
         f"spec={100*tier_a_high_ess_ctrl['wcp_label_free']['specificity']:.2f}%",
         flush=True,
     )
+    print(
+        f"  [Tier-A Shift] MILK10k->derm7pt: dom_AUC={tier_a_wcp['domain_clf_auroc']:.3f} "
+        f"ESS={tier_a_wcp['ess_source_all']:.1f} ({100*tier_a_wcp['ess_ratio_all']:.1f}%) "
+        f"med_p_inf={tier_a_wcp['median_p_inf']:.4f} "
+        f"WCP_abst={100*tier_a_wcp['wcp_label_free']['abstention_rate']:.2f}%",
+        flush=True,
+    )
+    # Only within-modality (paired->paired) internal gate checks are valid; modality-mismatched
+    # MILK10k (paired) -> PAD-UFES-20 (clinical) / BALD (dermoscopic) have n_cal=0 and are excluded.
     tier_a_shifted_gate_checks: dict[str, Any] = {"derm7pt": tier_a_wcp}
-    for s_ds in ("pad_ufes_20", "bald"):
-        t_ds = bp[
-            (bp["source_dataset"].str.lower() == s_ds) & (bp["split"].isin(["cal", "test"]))
-        ].reset_index(drop=True)
-        tier_a_shifted_gate_checks[s_ds] = evaluate_wcp_on_target(
-            milk_cal, t_ds, alpha_fn=0.05, alpha_fp=0.15, n_splits=5, seed=42
-        )
-        ws = tier_a_shifted_gate_checks[s_ds]
-        print(
-            f"  [Tier-A Shift] MILK10k->{s_ds:11s}: dom_AUC={ws['domain_clf_auroc']:.3f} "
-            f"ESS={ws['ess_source_all']:.1f} ({100*ws['ess_ratio_all']:.1f}%) "
-            f"WCP_abst={100*ws['wcp_label_free']['abstention_rate']:.2f}%",
-            flush=True,
-        )
     tier_a_val: dict[str, Any] = {
         "source_cohort": "milk10k_cal",
         "n_source": int(len(milk_cal)),
@@ -307,10 +303,12 @@ def main() -> int:
         comp_ablation[name] = ab
         print(f"  [{name}]", flush=True)
         for ak, av in ab.items():
-            frz_s = f"{av['max_consecutive_freeze_mean']:5.1f}" if "max_consecutive_freeze_mean" in av else "  N/A"
+            frz_a = f"{av['max_consecutive_freeze_mean']:5.1f}" if "max_consecutive_freeze_mean" in av else "  N/A"
+            frz_q = f"{av['q1_max_consecutive_freeze_mean']:5.1f}" if "q1_max_consecutive_freeze_mean" in av else "  N/A"
             print(
                 f"    {ak:22s}: sens={100*av['sensitivity_mean']:6.2f}±{100*av['sensitivity_sd']:4.2f}% "
-                f"eff_sp={100*av['effective_specificity_mean']:5.2f}% frz={frz_s}",
+                f"eff_sp={100*av['effective_specificity_mean']:5.2f}% a_frz={frz_a} q1_frz={frz_q} "
+                f"({100*av.get('q1_freeze_frac_mean', 0.0):4.1f}%)",
                 flush=True,
             )
 

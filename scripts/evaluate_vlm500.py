@@ -315,7 +315,7 @@ def main() -> int:
                 "n_mal": int(ddf["malignancy_binary"].sum()),
                 "ensemble_auroc": float(roc_auc_score(ddf["malignancy_binary"], ddf[ref_col])),
             }
-            for tg in ("medgemma_4b_it", "medgemma_27b_it", "qwen2_5_vl_7b", "qwen2_5_vl_32b"):
+            for tg in ("medgemma_4b_it", "medgemma_27b_it", "qwen2_5_vl_3b_instruct", "qwen2_5_vl_7b", "qwen2_5_vl_32b"):
                 col_tg = f"{tg}_logprob"
                 if col_tg in ddf.columns and ddf[col_tg].notna().all():
                     entry[f"{tg}_logprob_auroc"] = float(roc_auc_score(ddf["malignancy_binary"], ddf[col_tg]))
@@ -334,11 +334,63 @@ def main() -> int:
                 }
             )
 
+    # Tier-A internal (n=197) vs true zero-shot external Tier-B (n=303) stratification of VLM-500
+    tier_b_set = {"mra_midas", "ddi", "ddi2"}
+    tier_split_500: dict[str, Any] = {}
+    for tk, tsub in [
+        ("TIER_A_INTERNAL_197", merged[~merged["source_dataset"].str.lower().isin(tier_b_set)]),
+        ("TIER_B_EXTERNAL_303", merged[merged["source_dataset"].str.lower().isin(tier_b_set)]),
+    ]:
+        tier_split_500[tk] = {c: _score_metrics(tsub.dropna(subset=[c]), c, ref_col) for c in score_cols}
+
+    # Nested-120 modality stratification (exposes dual-view + thinking Gemini vs single-view open VLMs)
+    sub120_all = merged[merged["in_gemini120"]].copy()
+    nested_120_by_mod: dict[str, Any] = {}
+    for mod_v, mgrp in sub120_all.groupby("modality"):
+        if mgrp["malignancy_binary"].nunique() == 2:
+            ym = mgrp["malignancy_binary"].to_numpy(dtype=np.int64)
+            me: dict[str, Any] = {"n": int(len(mgrp)), "n_mal": int(np.sum(ym == 1))}
+            for c_m in [ref_col, "p_mal_dermfm_zero", "gemini_3_5_flash_verbal"] + [f"{tg}_logprob" for tg in tags]:
+                if c_m in mgrp.columns and mgrp[c_m].notna().all():
+                    me[c_m] = float(roc_auc_score(ym, mgrp[c_m].to_numpy(dtype=np.float64)))
+            nested_120_by_mod[str(mod_v)] = me
+
+    # Exact per-model parsing & native JSON audit + MedGemma FST IV-VI 3-way triage counts
+    parse_audit: dict[str, Any] = {}
+    for tag in tags:
+        vt = vpreds[vpreds["model_tag"] == tag]
+        parse_audit[tag] = {
+            "n": int(len(vt)),
+            "parse_ok_count": int(vt["parse_ok"].sum()) if "parse_ok" in vt.columns else None,
+            "native_json_ok_count": int(vt["native_json_ok"].sum()) if ("native_json_ok" in vt.columns and vt["native_json_ok"].notna().all()) else None,
+        }
+    fst_sub_3way = merged[merged["fst_stratum"] == "FST_IV_VI"]
+    mg_3way: dict[str, Any] = {}
+    for col_k in ("medgemma_4b_it_logprob", "medgemma_4b_it_verbal", "medgemma_27b_it_logprob", "medgemma_27b_it_verbal"):
+        if col_k in fst_sub_3way.columns:
+            cv3 = _cvplus_eval(
+                fst_sub_3way[col_k].to_numpy(dtype=np.float64),
+                fst_sub_3way["malignancy_binary"].to_numpy(dtype=np.int64),
+                fst_sub_3way["patient_uid"].astype(str).to_numpy(),
+            )
+            n_lr = cv3["fn"] + cv3["tn"]
+            n_ab = cv3["abstention_count"]
+            n_hr = cv3["n"] - n_lr - n_ab
+            mg_3way[col_k] = {
+                "n": cv3["n"], "low_risk_monitor": n_lr, "fn": cv3["fn"], "tn": cv3["tn"],
+                "conformal_abstain": n_ab, "high_risk_biopsy": n_hr,
+                "referral_burden": cv3["referral_burden"],
+            }
+
     out: dict[str, Any] = {
         "reference_model_col": ref_col,
         "model_tags": tags,
         "cohorts_500": {},
+        "tier_split_500": tier_split_500,
         "nested_120_4way": {},
+        "nested_120_by_modality": nested_120_by_mod,
+        "parse_audit": parse_audit,
+        "medgemma_fst_iv_vi_3way_triage": mg_3way,
         "acral_113_cvplus_tail_diagnostic": acral_cvplus_diag,
         "medgemma_acral_cvplus_diagnostic": medgemma_acral_diag,
         "scaling_diagnostics": scaling_diag,

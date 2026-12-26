@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
-from sklearn.model_selection import StratifiedKFold
+from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -70,10 +70,14 @@ def estimate_covariate_weights(
     clip_percentiles: tuple[float, float] = (1.0, 99.0),
     c_reg: float = 0.5,
     seed: int = 42,
+    groups_source: Sequence[str] | None = None,
+    groups_target: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Estimate label-free covariate-shift importance weights w(x) = (n_src/n_tgt) * p/(1-p).
 
     Strictly unlabeled: uses only [z_joint, modality_onehot] — zero external labels or FST inputs.
+    Uses patient-grouped StratifiedGroupKFold when patient IDs are supplied to eliminate
+    multi-lesion patient leakage across domain-classifier folds.
     """
     zs = np.asarray(z_source, dtype=np.float64)
     zt = np.asarray(z_target, dtype=np.float64)
@@ -84,9 +88,18 @@ def estimate_covariate_weights(
     x_all = np.vstack([xs, xt])
     y_dom = np.concatenate([np.zeros(n_src, dtype=np.int64), np.ones(n_tgt, dtype=np.int64)])
 
-    skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=seed)
+    if groups_source is not None and groups_target is not None:
+        g_all = np.asarray(
+            [f"src::{g}" for g in groups_source] + [f"tgt::{g}" for g in groups_target]
+        )
+        splitter = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
+        split_iter = splitter.split(x_all, y_dom, g_all)
+    else:
+        splitter = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=seed)
+        split_iter = splitter.split(x_all, y_dom)
+
     oof_prob = np.zeros(len(x_all), dtype=np.float64)
-    for tr_idx, va_idx in skf.split(x_all, y_dom):
+    for tr_idx, va_idx in split_iter:
         clf = Pipeline(
             [
                 ("scaler", StandardScaler()),
@@ -108,16 +121,20 @@ def estimate_covariate_weights(
     sum_w = float(np.sum(w_src))
     sum_w2 = float(np.sum(w_src ** 2))
     ess = float((sum_w ** 2) / sum_w2) if sum_w2 > 0 else 0.0
+    p_inf = w_tgt / (sum_w + w_tgt) if sum_w > 0 else np.ones(n_tgt, dtype=np.float64)
     return {
         "w_source": w_src,
         "w_target": w_tgt,
         "ess_source": ess,
         "ess_ratio": float(ess / max(1, n_src)),
+        "median_p_inf": float(np.median(p_inf)),
+        "p90_p_inf": float(np.percentile(p_inf, 90)),
         "domain_clf_auroc": dom_auroc,
         "clip_low": float(lo_val),
         "clip_high": float(hi_val),
         "n_source": int(n_src),
         "n_target": int(n_tgt),
+        "patient_grouped_cv": bool(groups_source is not None and groups_target is not None),
     }
 
 
@@ -164,6 +181,8 @@ def evaluate_wcp_on_target(
         mod_target=target_df["modality"].astype(str).tolist(),
         n_splits=n_splits,
         seed=seed,
+        groups_source=tier_a_cal_df["patient_uid"].astype(str).tolist() if "patient_uid" in tier_a_cal_df.columns else None,
+        groups_target=target_df["patient_uid"].astype(str).tolist() if "patient_uid" in target_df.columns else None,
     )
     w_src = w_info["w_source"]
     w_tgt = w_info["w_target"]
@@ -242,6 +261,9 @@ def evaluate_wcp_on_target(
         "domain_clf_auroc": w_info["domain_clf_auroc"],
         "ess_source_all": w_info["ess_source"],
         "ess_ratio_all": w_info["ess_ratio"],
+        "median_p_inf": w_info["median_p_inf"],
+        "p90_p_inf": w_info["p90_p_inf"],
+        "patient_grouped_cv": w_info["patient_grouped_cv"],
         "ess_source_malignant": ess_mal,
         "ess_ratio_malignant": float(ess_mal / max(1, len(mal_idx_all))),
         "weight_clip_low": w_info["clip_low"],
@@ -349,6 +371,8 @@ def run_online_aci_simulation(
     eff_spec_list, eff_ref_list = [], []
     obs_ref_list, aud_dis_list = [], []
     max_freeze_list: list[float] = []
+    q1_max_freeze_list: list[float] = []
+    q1_freeze_frac_list: list[float] = []
     roll_grid = np.linspace(0.0, 1.0, n_traj_points)
     traj_sens = np.zeros((n_perms, n_traj_points), dtype=np.float64)
     traj_alpha = np.zeros((n_perms, n_traj_points), dtype=np.float64)
@@ -370,6 +394,9 @@ def run_online_aci_simulation(
         aud_seq = np.zeros(n_t, dtype=np.int64)
         cur_freeze = 0
         max_freeze = 0
+        cur_q1_freeze = 0
+        max_q1_freeze = 0
+        q1_freeze_steps = 0
 
         for t, row_i in enumerate(order):
             fb_t = (t - 1) if delay == 0 else (t - 1 - delay)
@@ -397,6 +424,13 @@ def run_online_aci_simulation(
             y_val = int(tgt_y[row_i])
             p_val = float(tgt_p[row_i])
             q1 = _q_from_sorted(tgt_mal_scores[row_i], alpha_t)
+            if q1 >= 1.0 - 1e-12:
+                cur_q1_freeze += 1
+                q1_freeze_steps += 1
+                if cur_q1_freeze > max_q1_freeze:
+                    max_q1_freeze = cur_q1_freeze
+            else:
+                cur_q1_freeze = 0
             q0 = float(tgt_qben[row_i])
             in_m = (1.0 - p_val) <= q1
             in_b = p_val <= q0
@@ -424,6 +458,8 @@ def run_online_aci_simulation(
         obs_ref_list.append(float(n_referred))
         aud_dis_list.append(float(n_audited))
         max_freeze_list.append(float(max_freeze))
+        q1_max_freeze_list.append(float(max_q1_freeze))
+        q1_freeze_frac_list.append(float(q1_freeze_steps / max(1, n_t)))
 
         # Rolling malignant sensitivity trajectory sampled on normalized clinic progress [0, 1]
         mal_positions = np.flatnonzero(y_seq == 1)
@@ -483,6 +519,9 @@ def run_online_aci_simulation(
         "n_discharges_audited_mean": _ms(aud_dis_list)[0],
         "max_consecutive_freeze_mean": _ms(max_freeze_list)[0],
         "max_consecutive_freeze_sd": _ms(max_freeze_list)[1],
+        "q1_max_consecutive_freeze_mean": _ms(q1_max_freeze_list)[0],
+        "q1_max_consecutive_freeze_sd": _ms(q1_max_freeze_list)[1],
+        "q1_freeze_frac_mean": _ms(q1_freeze_frac_list)[0],
         "rolling_trajectory": traj_out,
     }
 
@@ -568,11 +607,12 @@ def run_dr_aci_simulation(
         Exact conditional expectation given `(X, y, ref=0)` is `-y * (1 - alpha_fn)`,
         regardless of miscalibration of `p_hat`.
       - Step size: `gamma_eff = gamma * sqrt(audit_rate)` when `variance_scale_step=True`.
-      - Optional IPW-weighted target reservoir (`use_online_target_bank=True`):
+      - Optional heuristic IPW-weighted target reservoir (`use_online_target_bank=True`):
         Once `>= min_target_mal_for_bank` resolved target malignancies accumulate (weight `1.0`
-        if referred, `1.0 / audit_rate` if audited discharge), `q_1` is computed via exact
-        Tibshirani et al. weighted conformal quantile on the target bank rather than the
-        shifted Tier-A calibration bank.
+        if referred, `1.0 / audit_rate` if audited discharge), `q_1` is updated via a heuristic
+        online IPW-reweighted empirical quantile on the pooled target bank (keeping `q_0` fixed
+        on Tier A). Because inclusion is adaptive and score-dependent, this does not carry
+        Tibshirani et al.'s static finite-sample weighted-exchangeability guarantee.
     """
     if not (0.0 < audit_rate <= 1.0):
         raise ValueError(f"run_dr_aci_simulation requires 0 < audit_rate <= 1.0, got {audit_rate}")
@@ -601,8 +641,10 @@ def run_dr_aci_simulation(
     eff_spec_list, eff_ref_list = [], []
     obs_ref_list, aud_dis_list = [], []
     max_freeze_list: list[float] = []
-    max_freeze_list, freeze_frac_list = [], []
-    bank_used_frac_list = []
+    freeze_frac_list: list[float] = []
+    q1_max_freeze_list: list[float] = []
+    q1_freeze_frac_list: list[float] = []
+    bank_used_frac_list: list[float] = []
 
     roll_grid = np.linspace(0.0, 1.0, n_traj_points)
     traj_sens = np.zeros((n_perms, n_traj_points), dtype=np.float64)
@@ -632,6 +674,9 @@ def run_dr_aci_simulation(
         cur_freeze = 0
         max_freeze = 0
         freeze_steps = 0
+        cur_q1_freeze = 0
+        max_q1_freeze = 0
+        q1_freeze_steps = 0
 
         for t, row_i in enumerate(order):
             fb_t = (t - 1) if delay == 0 else (t - 1 - delay)
@@ -687,6 +732,14 @@ def run_dr_aci_simulation(
             else:
                 q1 = _q_from_sorted_scores(tgt_mal_scores[row_i], alpha_t)
 
+            if q1 >= 1.0 - 1e-12:
+                cur_q1_freeze += 1
+                q1_freeze_steps += 1
+                if cur_q1_freeze > max_q1_freeze:
+                    max_q1_freeze = cur_q1_freeze
+            else:
+                cur_q1_freeze = 0
+
             q0 = float(tgt_qben[row_i])
             in_m = (1.0 - p_val) <= q1
             in_b = p_val <= q0
@@ -714,8 +767,9 @@ def run_dr_aci_simulation(
         obs_ref_list.append(float(n_referred))
         aud_dis_list.append(float(n_audited))
         max_freeze_list.append(float(max_freeze))
-        max_freeze_list.append(float(max_freeze))
         freeze_frac_list.append(float(freeze_steps / max(1, n_t)))
+        q1_max_freeze_list.append(float(max_q1_freeze))
+        q1_freeze_frac_list.append(float(q1_freeze_steps / max(1, n_t)))
         bank_used_frac_list.append(float(bank_steps / max(1, n_t)))
 
         mal_positions = np.flatnonzero(y_seq == 1)
@@ -783,6 +837,9 @@ def run_dr_aci_simulation(
         "max_consecutive_freeze_mean": _ms(max_freeze_list)[0],
         "max_consecutive_freeze_sd": _ms(max_freeze_list)[1],
         "freeze_frac_mean": _ms(freeze_frac_list)[0],
+        "q1_max_consecutive_freeze_mean": _ms(q1_max_freeze_list)[0],
+        "q1_max_consecutive_freeze_sd": _ms(q1_max_freeze_list)[1],
+        "q1_freeze_frac_mean": _ms(q1_freeze_frac_list)[0],
         "target_bank_active_frac_mean": _ms(bank_used_frac_list)[0],
         "rolling_trajectory": traj_out,
     }
@@ -825,11 +882,19 @@ def run_ess_gated_shift_controller(
     ess_ratio = float(w_res["ess_ratio_all"])
     ess_count = float(w_res["ess_source_all"])
     wcp_abst = float(w_res["wcp_label_free"]["abstention_rate"])
-    pass_gate = (
-        ess_ratio >= ess_ratio_threshold
-        and ess_count >= ess_count_threshold
-        and wcp_abst <= wcp_max_abstention_threshold
-    )
+    median_p_inf = w_res.get("median_p_inf")
+    if median_p_inf is not None:
+        # Parameter-free theoretical Tibshirani et al. (2019) infinite-mass condition:
+        # WCP avoids guaranteed q_1 = 1.0 clamping only when p_inf = w_test / (sum w_src + w_test) <= alpha_fn.
+        pass_gate = float(median_p_inf) <= float(alpha_fn)
+        gate_mode = "tibshirani_p_inf_le_alpha_fn"
+    else:
+        pass_gate = (
+            ess_ratio >= ess_ratio_threshold
+            and ess_count >= ess_count_threshold
+            and wcp_abst <= wcp_max_abstention_threshold
+        )
+        gate_mode = "legacy_ess_fallback"
     routed = "WCP_ZERO_LABEL" if pass_gate else "DR_ACI_BANK"
 
     if pass_gate:
@@ -838,12 +903,15 @@ def run_ess_gated_shift_controller(
             "n_target": int(len(target_df)),
             "routed_method": routed,
             "gate_passed": True,
+            "gate_mode": gate_mode,
             "gate_thresholds": {
+                "p_inf_threshold_alpha_fn": float(alpha_fn),
                 "ess_ratio_threshold": float(ess_ratio_threshold),
                 "ess_count_threshold": float(ess_count_threshold),
                 "wcp_max_abstention_threshold": float(wcp_max_abstention_threshold),
             },
             "gate_diagnostics": {
+                "median_p_inf": float(median_p_inf) if median_p_inf is not None else None,
                 "ess_ratio_all": ess_ratio,
                 "ess_source_all": ess_count,
                 "unlabeled_wcp_abstention": wcp_abst,
@@ -866,6 +934,9 @@ def run_ess_gated_shift_controller(
             "max_consecutive_freeze_mean": 0.0,
             "max_consecutive_freeze_sd": 0.0,
             "freeze_frac_mean": 0.0,
+            "q1_max_consecutive_freeze_mean": 0.0,
+            "q1_max_consecutive_freeze_sd": 0.0,
+            "q1_freeze_frac_mean": 0.0,
             "details": w_res,
         }
 
@@ -890,12 +961,15 @@ def run_ess_gated_shift_controller(
         "n_target": int(len(target_df)),
         "routed_method": routed,
         "gate_passed": False,
+        "gate_mode": gate_mode,
         "gate_thresholds": {
+            "p_inf_threshold_alpha_fn": float(alpha_fn),
             "ess_ratio_threshold": float(ess_ratio_threshold),
             "ess_count_threshold": float(ess_count_threshold),
             "wcp_max_abstention_threshold": float(wcp_max_abstention_threshold),
         },
         "gate_diagnostics": {
+            "median_p_inf": float(median_p_inf) if median_p_inf is not None else None,
             "ess_ratio_all": ess_ratio,
             "ess_source_all": ess_count,
             "unlabeled_wcp_abstention": wcp_abst,
@@ -918,5 +992,8 @@ def run_ess_gated_shift_controller(
         "max_consecutive_freeze_mean": dr_res["max_consecutive_freeze_mean"],
         "max_consecutive_freeze_sd": dr_res["max_consecutive_freeze_sd"],
         "freeze_frac_mean": dr_res["freeze_frac_mean"],
+        "q1_max_consecutive_freeze_mean": dr_res["q1_max_consecutive_freeze_mean"],
+        "q1_max_consecutive_freeze_sd": dr_res["q1_max_consecutive_freeze_sd"],
+        "q1_freeze_frac_mean": dr_res["q1_freeze_frac_mean"],
         "details": dr_res,
     }

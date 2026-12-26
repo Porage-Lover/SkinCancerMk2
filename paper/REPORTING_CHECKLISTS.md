@@ -1,6 +1,6 @@
 # Reporting Checklists: TRIPOD+AI, STARD-AI & TRIPOD-LLM
 
-Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/SkinCancerMk2/paper/manuscript.md) and [manuscript.tex](file:///Users/user36/Documents/Projects/SkinCancerMk2/paper/manuscript.tex) against **TRIPOD+AI** (Collins et al., *BMJ* 2024; 27 items), **STARD-AI** (Sounderajah et al., *Nature Medicine* 31(10), 3283–3289, 2025; doi:10.1038/s41591-025-03953-8), and **TRIPOD-LLM** (Gallifant et al., *Nature Medicine* 2025). Every item is complete with zero placeholders.
+Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/SkinCancerMk2/paper/manuscript.md) and [manuscript.tex](file:///Users/user36/Documents/Projects/SkinCancerMk2/paper/manuscript.tex) against **TRIPOD+AI** (Collins et al., *BMJ* 385, q902, 2024; 27 items), **STARD-AI** (Sounderajah et al., *Nature Medicine* 31(10), 3283–3289, 2025; doi:10.1038/s41591-025-03953-8), and **TRIPOD-LLM** (Gallifant et al., *Nature Medicine* 31, 60–69, 2025). Every item is complete with zero placeholders.
 
 ---
 
@@ -8,40 +8,40 @@ Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/Skin
 
 | Item | Domain / Requirement | Location in Manuscript | Status |
 | :--- | :--- | :--- | :---: |
-| 1 | Title identifies ESS-gated shift adaptation, multi-vendor scaling audit & cohorts | Title | Complete |
-| 2 | Concise Abstract with FST IV–VI limits, EG-DR-ACI & 3B–32B VLM scaling | Abstract | Complete |
+| 1 | Title identifies conformal shift adaptation, multi-vendor scaling audit & foundation models | Title | Complete |
+| 2 | Concise Abstract with Tier-A/B split, FST IV–VI limits, $p_\infty$-gated controller & 3B–32B VLM scaling | Abstract | Complete |
 | 3a | Background & clinical rationale (dark skin, selective labeling, VLM ties) | Introduction | Complete |
 | 3b | Intended clinical role, setting & specialist vs. primary-care scope | Introduction; Discussion | Complete |
 | 3c | Objectives & safety-audit scope | Introduction; Results | Complete |
 | 4 | Open science: data DOIs, code availability & CC BY-NC-ND 4.0 compliance | Declarations | Complete |
-| 5a | Data sources & study design (7 public cohorts, strict external validation) | Results (s1); Methods; Ext. Data Table 1 | Complete |
+| 5a | Data sources & study design (7 public cohorts, strict external validation) | Results (§1); Methods; Ext. Data Table 1 | Complete |
 | 5b | Archive citations & peer-reviewed dataset references (Tschandl et al., 2026) | Declarations; References | Complete |
-| 6 | Eligibility criteria (biopsy-proven cal/test, OOS exclusion) | Results (s1); Methods | Complete |
-| 7 | Data preparation, vignette cropping, DDI III–IV mapping & dedup | Methods; Ext. Data Table 1 | Complete |
-| 8a | Outcome definition (binary histopathology malignancy) | Methods; Ext. Data Table 1 | Complete |
-| 8b | Blinding / skin-tone schema firewall | Results (s1); Methods; Fig. 1 | Complete |
+| 6 | Eligibility criteria (biopsy-proven cal/test, 17 test + 16 Tier-B cal OOS exclusions) | Results (§1); Methods; Ext. Data Table 1 | Complete |
+| 7 | Data preparation, vignette cropping, DDI III–IV mapping, MILK10k scale & dedup | Results (§1); Methods; Ext. Data Table 1 | Complete |
+| 8a | Outcome definition (binary histopathology malignancy incl. AKIEC triage mapping) | Results (§1); Methods; Ext. Data Table 1 | Complete |
+| 8b | Blinding / skin-tone schema firewall | Results (§1); Methods; Fig. 1 | Complete |
 | 9a | Predictor definitions & tabular inputs (FST excluded) | Methods; Fig. 1 | Complete |
-| 9b | Handling of missing predictors (padding mask & missingness flag) | Results (s6); Methods; Fig. 4c | Complete |
+| 9b | Handling of missing predictors (padding mask & missingness flag) | Results (§6); Methods; Fig. 4c | Complete |
 | 9c | Image pre-processing, canonical resizing & 8-view TTA | Methods | Complete |
-| 10 | Sample size & subgroup counts (`N=2,238`, `FST IV–VI`, `Acral`, `VLM-500`) | Results (s1, s5); Ext. Data Table 1 | Complete |
-| 11 | Model architecture, LoRA, stacking (`val n=749`) & negative MixStyle ablation | Results (s2); Methods | Complete |
-| 12 | Tuning, WCP, Naive / IPW-ACI / EG-DR-ACI (Tier-A +Ctrl & ablation) | Results (s3); Methods; Table 2 | Complete |
+| 10 | Sample size & subgroup counts (`N=2,238`, Tier-A/B, `FST I–III/IV–VI`, `Acral`, `VLM-500` overlap) | Results (§1, §5); Ext. Data Table 1 | Complete |
+| 11 | Model architecture, LoRA, L2 stacking (`val n=749`) & negative clin.-view aug. ablation | Results (§2); Methods | Complete |
+| 12 | Tuning, patient-grouped WCP, parameter-free $p_\infty$ gate & 7-variant ablation | Results (§3); Methods; Table 2 | Complete |
 | 13 | Class imbalance handling (focal loss, label-conditional conformal) | Methods | Complete |
-| 14 | Zero-shot LODO vs. WCP vs. IPW-ACI vs. EG-DR-ACI vs. 50% site-cal | Results (s2–s3); Tables 1–2 | Complete |
-| 15 | Metrics: AUROC, AUPRC, slope, CITL, O:E, Brier, ECE, ESS, DCA | Tables 1–3; Figs. 2–3; Methods | Complete |
-| 16 | Subgroup equity reporting (FST IV–VI, acral, per-dataset, modality) | Tables 1–3; Results | Complete |
-| 17 | Uncertainty quantification (1,000-resample cluster bootstrap & DeLong) | Tables 1–3; Methods | Complete |
-| 18 | Sensitivity analyses (ACI feedback/delay, missing tokens, exact Vovk, val-QC) | Results (s3, s6); Fig. 4 | Complete |
-| 19 | Participant flow & exact accounting (`11,325 → 2,238`; `880 → 877 → 749`) | Results (s1, s6); Ext. Data Table 1 | Complete |
-| 20a | Overall & subgroup diagnostic performance verbatim | Results (s2–s5); Tables 1–2 | Complete |
-| 20b | Calibration curves, slope, CITL, O:E, Brier, ECE (no Hosmer-Lemeshow) | Results (s2); Table 1a; Fig. 2d | Complete |
-| 21 | Ensemble-aligned DCA (specialist 10%–50% vs. primary-care 2% & Bayes) | Results (s4); Discussion; Fig. 2d | Complete |
-| 22 | Multi-vendor 3B–32B VLM-500 (5 native-bf16 models + paired/scaling diag.) | Results (s5); Table 3; Fig. 3 | Complete |
-| 23 | Module audits (MedSAM feedback, quarantined MONET, checklists, FAISS, RAG) | Results (s6–s7); Fig. 4 | Complete |
+| 14 | Internal vs. zero-shot external vs. WCP vs. IPW-ACI vs. $p_\infty$-gated vs. 50% site-cal | Results (§2–§3); Tables 1–2 | Complete |
+| 15 | Metrics: AUROC, AUPRC, slope, CITL, O:E, Brier, ECE, ESS, $p_\infty$, $q_1=1$ freezes, DCA | Tables 1–3; Figs. 2–3; Methods | Complete |
+| 16 | Subgroup equity reporting (FST I–III vs. IV–VI, acral, per-dataset, modality, Tier-A/B) | Tables 1–3; Results | Complete |
+| 17 | Uncertainty quantification (1,000-resample cluster bootstrap & paired DeLong) | Tables 1–3; Methods | Complete |
+| 18 | Sensitivity analyses (ACI feedback/delay, missing tokens, exact Vovk, val-QC) | Results (§3, §6); Fig. 4 | Complete |
+| 19 | Participant flow & exact accounting (`11,325 → 2,238`; `880 → 877 → 749`; `2,261` Tier-B) | Results (§1, §6); Ext. Data Table 1 | Complete |
+| 20a | Overall, Tier-A/B & subgroup diagnostic performance verbatim | Results (§2–§5); Tables 1–3 | Complete |
+| 20b | Calibration curves, slope, CITL, O:E, Brier, ECE (no Hosmer-Lemeshow) | Results (§2); Table 1; Fig. 2d | Complete |
+| 21 | Ensemble-aligned DCA (specialist 5%–50% vs. primary-care 2% & prior-shifted limits) | Results (§4); Discussion; Fig. 2d | Complete |
+| 22 | Multi-vendor 3B–32B VLM-500 (5 VLMs + Tier-A/B split, Nested-120 modality & scaling diag.) | Results (§5); Table 3; Fig. 3 | Complete |
+| 23 | Module audits (MedSAM feedback, MONET quarantine, checklists, FAISS FST IV–VI, RAG) | Results (§6–§7); Fig. 4 | Complete |
 | 24 | Prospective clinician validation scope boundary as future work | Discussion (Limitations) | Complete |
-| 25 | Interpretation of 190:1 step asymmetry, ESS collapse & acral CV+ tail | Results (s3, s5); Discussion | Complete |
-| 26 | Limitations (retrospective bias, DDI III–IV, benign PDF gap, licensing) | Discussion | Complete |
-| 27 | Clinical deployment requirements (IPW audits, token logits, site data) | Discussion | Complete |
+| 25 | Interpretation of Kish ESS paradox, 190:1 step asymmetry, $q_1=1$ freezes & acral tail | Results (§3, §5); Discussion | Complete |
+| 26 | Limitations (retrospective bias, DDI III–IV, Qwen key-order/precision, benign PDF gap) | Discussion | Complete |
+| 27 | Clinical deployment requirements (ethical audit limits, token logits, site calibration) | Discussion | Complete |
 
 ---
 
@@ -49,14 +49,14 @@ Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/Skin
 
 | Domain | Requirement | Location in Manuscript | Status |
 | :--- | :--- | :--- | :---: |
-| Study design | Multi-cohort retrospective diagnostic accuracy & shift-adaptation audit | Abstract; Results (s1–s3); Methods | Complete |
-| Index tests | DermFM-Zero, DermLIP-PanDerm, DINOv2, ensemble, specialist, MedGemma-4B/27B-IT, Qwen2.5-VL-3B/7B/32B, Gemini 3.5 Flash/Lite | Tables 1–3; Methods | Complete |
-| Reference standard | Histopathologic biopsy malignancy labels (100% of primary test & VLM-500) | Results (s1, s5); Ext. Data Table 1 | Complete |
-| Data leakage controls | Patient-grouped splits, dedup, overlap filter, canonical pipeline, `val n=749` stacking | Results (s1–s2, s5–s6); Methods | Complete |
-| Quality control & failures | Non-blocking MedSAM feedback (`869+8=877` val) & MONET dermoscopy quarantine | Results (s6); Fig. 4a | Complete |
-| Uncertainty & indeterminate | WCP/IPW-ACI/Mondrian/CV+ abstention & insufficient-reference retrieval rates | Tables 1–2; Results (s3, s5–s6) | Complete |
-| Prevalence distortion | Ensemble-aligned specialist (10%–50%) vs. primary-care (2%) & Bayes DCA | Results (s4); Discussion; Fig. 2d | Complete |
-| Reproducibility | Exact splits, seed=42, BFGS MLE, paired DeLong & archived JSON | Methods; Declarations | Complete |
+| Study design | Multi-cohort retrospective diagnostic accuracy & shift-adaptation audit | Abstract; Results (§1–§3); Methods | Complete |
+| Index tests | DermFM-Zero, DermLIP-PanDerm, DINOv2, L2 stack, clin.-view spec., MedGemma-4B/27B-IT, Qwen2.5-VL-3B/7B/32B, Gemini 3.5 Flash/Lite | Tables 1–3; Methods | Complete |
+| Reference standard | Histopathologic biopsy malignancy labels (100% of primary test & VLM-500; AKIEC mapped positive) | Results (§1, §5); Ext. Data Table 1 | Complete |
+| Data leakage controls | Patient-grouped splits, patient-grouped WCP CV, dedup, overlap filter, `val n=749` stacking | Results (§1–§3, §5–§6); Methods | Complete |
+| Quality control & failures | Non-blocking MedSAM feedback (`869+8=877` val) & MONET dermoscopy quarantine | Results (§6); Fig. 4a | Complete |
+| Uncertainty & indeterminate | WCP/IPW-ACI/$p_\infty$-gated/Mondrian/5-fold abstention, $q_1=1$ freezes & retrieval support | Tables 1–3; Results (§3, §5–§6) | Complete |
+| Prevalence distortion | Ensemble-aligned specialist (5%–50%) vs. primary-care (2%) & prior-shifted DCA caveats | Results (§4); Discussion; Fig. 2d | Complete |
+| Reproducibility | Exact splits, seed=42, BFGS MLE, paired DeLong/bootstrap & archived JSON | Methods; Declarations | Complete |
 
 ---
 
@@ -64,9 +64,9 @@ Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/Skin
 
 | Item | Requirement | Location in Manuscript | Status |
 | :--- | :--- | :--- | :---: |
-| Model identities & versions | `MedGemma-4B/27B-IT`, `Qwen2.5-VL-3B/7B/32B-Instruct`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `llama3.1` (8B) | Results (s5, s7); Table 3; Methods | Complete |
-| Continuous vs. verbalized scores | Exact token log-odds (`497–500` raw distinct) vs. verbalized ties (`5–10` unique) across `3B–32B` | Results (s5); Table 2; Fig. 3a–b | Complete |
-| Symmetric conformal VLM | Identical 5-fold CV+ across `N=500`, `FST IV–VI (218)`, `Acral (113)` & nested `120` | Results (s5); Table 3; Fig. 3 | Complete |
-| Retrieval relevance & safety | Unfiltered vs. category-routed `Q→G` (`0.0%` bleed) & stopgap benign kw filter | Results (s7); Fig. 4c | Complete |
-| Hallucination & grounding audit | Live 120-case Llama 3.1 audit: schema, numeric & verbatim substring failure | Results (s7); Fig. 4c | Complete |
-| Failure-mode mitigation | Benign-excluded, category-routed deterministic extractive guideline injection | Results (s7); Discussion | Complete |
+| Model identities & versions | `MedGemma-4B/27B-IT`, `Qwen2.5-VL-3B/7B/32B-Instruct`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `llama3.1` (8B) | Results (§5, §7); Table 3; Methods | Complete |
+| Continuous vs. verbalized scores | Exact token log-odds (`497–500` raw distinct) vs. verbalized ties (`5–10` unique) across `3B–32B` | Results (§5); Table 3; Fig. 3a–b | Complete |
+| Symmetric conformal VLM | Identical 5-fold cross-validated split conformal across `N=500`, `Tier-B (303)`, `FST IV–VI (218)`, `Acral (113)` & `Nested 120` | Results (§5); Table 3; Fig. 3 | Complete |
+| Retrieval relevance & safety | Unfiltered vs. category-routed `Q→G` (`0.0%` bleed), `SCC/AKIEC` (`58.3%` bleed) & stopgap benign kw filter | Results (§7); Fig. 4c | Complete |
+| Hallucination & grounding audit | Live 120-case Llama 3.1 audit (unfiltered chunks): schema, numeric & verbatim substring failure | Results (§7); Fig. 4c | Complete |
+| Failure-mode mitigation | Benign-excluded, category-routed deterministic extractive guideline injection | Results (§7); Discussion | Complete |
