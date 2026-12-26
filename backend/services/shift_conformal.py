@@ -892,11 +892,12 @@ def run_ess_gated_shift_controller(
 
     Routing rule (uses ZERO target labels):
       If `ess_ratio_all >= ess_ratio_threshold`
-         AND `ess_source_all >= ess_count_threshold`
-         AND `unlabeled_wcp_abstention <= wcp_max_abstention_threshold`:
+    Primary parameter-free Tibshirani et al. (2019) infinite-mass gate:
+      If `median_p_inf <= alpha_fn` (avoiding guaranteed q_1 = 1.0 clamping):
            route to `WCP_ZERO_LABEL` (0 target labels, 0 discharge audits).
       Else:
-           route to `DR_ACI_BANK` (AIPW online control + IPW-weighted target reservoir).
+           route to `DR_ACI_BANK` (AIPW online control + IPW-weighted global target reservoir).
+      (Legacy ESS thresholds are kept only as unused fallback if `median_p_inf` is absent.)
     """
     w_res = (
         wcp_result

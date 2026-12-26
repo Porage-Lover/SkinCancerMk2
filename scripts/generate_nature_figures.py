@@ -380,9 +380,31 @@ def generate_fig2_transfer_melanoma_dca(stats: dict) -> None:
     b1 = ax_b.bar(xb - bw / 2 - 0.015, base_v, width=bw, color=OI["orange"], edgecolor="#222222", lw=0.4, label="Base Mondrian (pooled mal.)")
     b2 = ax_b.bar(xb + bw / 2 + 0.015, flr_v, width=bw, color=OI["blue"], edgecolor="#222222", lw=0.4, label=r"Global melanoma floor ($q_{\mathrm{mel}}$)")
     for rect, v in zip(b1, base_v):
-        ax_b.text(rect.get_x() + rect.get_width() / 2, v + 1.5, f"{v:.1f}", ha="center", va="bottom", fontsize=5.0)
+        lbl_v = "100" if v >= 99.95 else f"{v:.1f}"
+        ax_b.text(
+            rect.get_x() + rect.get_width() / 2,
+            v + 1.8,
+            lbl_v,
+            ha="center",
+            va="bottom",
+            fontsize=5.0,
+            bbox=dict(facecolor="white", edgecolor="none", pad=0.35, alpha=0.88),
+            zorder=5,
+        )
     for rect, v in zip(b2, flr_v):
-        ax_b.text(rect.get_x() + rect.get_width() / 2, v + 1.5, f"{v:.1f}", ha="center", va="bottom", fontsize=5.0, fontweight="bold")
+        lbl_v = "100" if v >= 99.95 else f"{v:.1f}"
+        y_pos = v + 1.8 if abs(v - 91.3) > 0.5 else 96.6
+        ax_b.text(
+            rect.get_x() + rect.get_width() / 2,
+            y_pos,
+            lbl_v,
+            ha="center",
+            va="bottom",
+            fontsize=5.0,
+            fontweight="bold",
+            bbox=dict(facecolor="white", edgecolor="none", pad=0.35, alpha=0.88),
+            zorder=5,
+        )
     ax_b.axhline(95.0, color="#555555", lw=0.75, ls=":", label="95% target")
     # Place trade-off banner cleanly ABOVE all bars (y=118, zero bar overlap!)
     ax_b.text(
@@ -474,7 +496,16 @@ def generate_fig2_transfer_melanoma_dca(stats: dict) -> None:
     ax_d1.set_xlim(-0.02, 1.02)
     ax_d1.set_ylim(-0.02, 1.02)
     ax_d1.grid(True, color="#EAEAEA", lw=0.5)
-    ax_d1.legend(frameon=False, loc="lower right", fontsize=5.0, handlelength=0.9)
+    ax_d1.legend(
+        frameon=True,
+        facecolor="#FFFFFF",
+        edgecolor=OI["light_gray"],
+        framealpha=0.95,
+        loc="lower right",
+        fontsize=5.0,
+        handlelength=0.9,
+        borderpad=0.25,
+    )
     ax_d1.set_title("d", loc="left", fontweight="bold", fontsize=9, x=-0.34)
     ax_d1.spines["top"].set_visible(False)
     ax_d1.spines["right"].set_visible(False)
@@ -528,16 +559,16 @@ def generate_fig3_shift_stress_test(stats: dict) -> None:
     sh = stats["shift_conformal_adaptation"]
     curve = stats["tier_b_conformal_transfer_and_adaptation"]["low_shot_adaptation_curve"]
 
-    # Panel a: Zero-splice static local calibration budget (constant FST-stratified schema) + disconnected ZS pooled & WCP references!
+    # Panel a: Strictly external calibration budgets (M1 fix: NO n=0 Tier-A splice! True single-clinic MRA-MIDAS vs pooled 3-clinic Tier-B FST IV-VI)
     ax_a = fig.add_subplot(gs[0, 0])
-    order = ["0", "25", "50", "100", "200", "50pct"]
-    x_labels = ["0\n(local)", "25", "50", "100", "200", "50%\n(~1,130)"]
-    xs = np.arange(len(order), dtype=float)
+    order = ["25", "50", "100", "200", "50pct"]
+    x_labels = ["25", "50", "100", "200", "50%\n(480/1,130)"]
+    xs = np.arange(1, len(order) + 1, dtype=float)
     for ck, lbl, col, ls, mk in [
-        ("FST_IV_VI", "FST IV–VI Sens.", OI["vermilion"], "-", "o"),
-        ("FST_IV_VI", "FST IV–VI Spec.", OI["vermilion"], "--", "s"),
-        ("MRA_MIDAS", "MRA-MIDAS Sens.", OI["blue"], "-", "^"),
-        ("MRA_MIDAS", "MRA-MIDAS Spec.", OI["blue"], "--", "D"),
+        ("FST_IV_VI", "Pooled Tier-B IV–VI Sens.", OI["vermilion"], "-", "o"),
+        ("FST_IV_VI", "Pooled Tier-B IV–VI Spec.", OI["vermilion"], "--", "s"),
+        ("MRA_MIDAS", "Single-site MRA Sens.", OI["blue"], "-", "^"),
+        ("MRA_MIDAS", "Single-site MRA Spec.", OI["blue"], "--", "D"),
     ]:
         metric = "sensitivity" if "Sens" in lbl else "specificity"
         mu = np.array([100.0 * curve[k]["cohorts"][ck][f"{metric}_mean"] for k in order])
@@ -545,27 +576,27 @@ def generate_fig3_shift_stress_test(stats: dict) -> None:
         ax_a.plot(xs, mu, color=col, ls=ls, marker=mk, markersize=3.0, lw=1.05, label=lbl)
         ax_a.fill_between(xs, np.clip(mu - sd, 0, 100), np.clip(mu + sd, 0, 100), color=col, alpha=0.11, lw=0)
 
-    # Disconnected Zero-Shot Tier-A pooled fallback (no FST derm. strata; matches Table 2a exactly!)
+    # Disconnected Zero-Shot Tier-A pooled fallback (x=0, matches Table 2a exactly) + zero-label WCP stars (x=0.38)
     zs_fb = stats["tier_b_conformal_transfer_and_adaptation"]["zero_shot_tier_a_pooled_fallback"]
-    ax_a.scatter([-0.42], [100.0 * zs_fb["MRA_MIDAS"]["sensitivity"]], marker="^", s=34, facecolor="white", edgecolor=OI["blue"], lw=0.85, zorder=6)
-    ax_a.scatter([-0.42], [100.0 * zs_fb["MRA_MIDAS"]["specificity"]], marker="D", s=30, facecolor="white", edgecolor=OI["blue"], lw=0.85, zorder=6)
-    ax_a.scatter([-0.42], [100.0 * zs_fb["FST_IV_VI"]["sensitivity"]], marker="o", s=30, facecolor="white", edgecolor=OI["vermilion"], lw=0.85, zorder=6)
-    ax_a.scatter([-0.42], [100.0 * zs_fb["FST_IV_VI"]["specificity"]], marker="s", s=28, facecolor="white", edgecolor=OI["vermilion"], lw=0.85, zorder=6)
-    ax_a.axvline(-0.18, color="#CCCCCC", lw=0.65, ls=":")
+    ax_a.scatter([0.0], [100.0 * zs_fb["MRA_MIDAS"]["sensitivity"]], marker="^", s=34, facecolor="white", edgecolor=OI["blue"], lw=0.85, zorder=6)
+    ax_a.scatter([0.0], [100.0 * zs_fb["MRA_MIDAS"]["specificity"]], marker="D", s=30, facecolor="white", edgecolor=OI["blue"], lw=0.85, zorder=6)
+    ax_a.scatter([0.0], [100.0 * zs_fb["FST_IV_VI"]["sensitivity"]], marker="o", s=30, facecolor="white", edgecolor=OI["vermilion"], lw=0.85, zorder=6)
+    ax_a.scatter([0.0], [100.0 * zs_fb["FST_IV_VI"]["specificity"]], marker="s", s=28, facecolor="white", edgecolor=OI["vermilion"], lw=0.85, zorder=6)
+    ax_a.axvline(0.62, color="#CCCCCC", lw=0.75, ls=":")
 
     mra_wcp = sh["wcp_by_target"]["MRA_MIDAS"]["wcp_label_free"]
-    ax_a.scatter([0.28], [100.0 * mra_wcp["sensitivity"]], marker="*", s=54, color=OI["green"], edgecolor="#000000", lw=0.4, zorder=6, label="MRA WCP Sens. (0 lab.)")
-    ax_a.scatter([0.28], [100.0 * mra_wcp["specificity"]], marker="*", s=54, facecolor="white", edgecolor=OI["green"], lw=0.85, zorder=6, label="MRA WCP Spec. (0 lab.)")
+    ax_a.scatter([0.34], [100.0 * mra_wcp["sensitivity"]], marker="*", s=54, color=OI["green"], edgecolor="#000000", lw=0.4, zorder=6, label="MRA WCP Sens. (0 lab.)")
+    ax_a.scatter([0.34], [100.0 * mra_wcp["specificity"]], marker="*", s=54, facecolor="white", edgecolor=OI["green"], lw=0.85, zorder=6, label="MRA WCP Spec. (0 lab.)")
     ax_a.axhline(95.0, color="#666666", lw=0.65, ls=":")
     ax_a.text(
         0.97, 0.67,
-        "Open left: ZS pooled\nWCP MRA: " + r"$p_\infty^{\mathrm{all}}=0.038$" + "\n(60.5% clmp; " + r"$C=1\to0.064$" + ")\nDDI/DDI-2: 0.0% spec.",
+        "Left: 0-label ZS & WCP\nWCP MRA: " + r"$p_\infty^{\mathrm{all}}=0.038$" + "\n(60.5% clmp; " + r"$C=1\to0.064$" + ")\nDDI/DDI-2: 0.0% spec.",
         transform=ax_a.transAxes, ha="right", va="center", fontsize=5.0,
         bbox=dict(boxstyle="round,pad=0.18", facecolor="#FFFFFF", edgecolor=OI["light_gray"], lw=0.45),
     )
-    ax_a.set_xticks(np.concatenate([[-0.42], xs]), ["ZS\npool"] + x_labels, fontsize=5.0)
-    ax_a.set_xlim(-0.72, 5.25)
-    ax_a.set_xlabel("Static local external calibration budget (lesions)", fontsize=5.8)
+    ax_a.set_xticks(np.concatenate([[0.15], xs]), ["0\n(ZS/WCP)"] + x_labels, fontsize=5.0)
+    ax_a.set_xlim(-0.35, 5.35)
+    ax_a.set_xlabel("External calibration budget (MRA single-site / Tier-B pooled)", fontsize=5.6)
     ax_a.set_ylabel("Rate ± SD (%)", fontsize=6.0)
     ax_a.set_ylim(-3, 107)
     ax_a.grid(True, color="#EAEAEA", lw=0.5)
@@ -849,11 +880,11 @@ def generate_fig4_vlm500_benchmark(stats: dict) -> None:
                 markersize=4.0 if mk == "*" else 3.0, capsize=1.1, lw=0.65, elinewidth=0.6,
             )
             if k in holm_p.get(ck, {}) and float(holm_p[ck][k]) < 0.05:
-                ax_c.text(x_pt, val + hi + 0.012, "†", ha="center", va="bottom", fontsize=5.0, color=col, fontweight="bold")
+                ax_c.text(x_pt, val + hi + 0.020, "†", ha="center", va="bottom", fontsize=5.0, color=col, fontweight="bold")
     ax_c.axhline(0.5, color="#888888", lw=0.6, ls=":")
     ax_c.set_xticks(np.arange(len(cohorts_c)), [g[0] for g in cohorts_c], fontsize=5.0)
     ax_c.set_ylabel("AUROC (95% cluster CI)", fontsize=6.0)
-    ax_c.set_ylim(0.38, 1.06)
+    ax_c.set_ylim(0.38, 1.09)
     ax_c.grid(axis="y", color="#EAEAEA", lw=0.5)
     leg_c = [plt.Line2D([0], [0], marker=mk, color=col, mec="#222222", mew=0.35, lw=0.7, markersize=4.0 if mk == "*" else 3.1, label=lbl) for lbl, _, col, mk in model_specs_c]
     ax_c.legend(handles=leg_c, frameon=False, ncol=4, loc="lower center", bbox_to_anchor=(0.50, 1.01), fontsize=5.0, handlelength=0.8, columnspacing=0.45)

@@ -208,7 +208,12 @@ def main() -> None:
     y_test = test_df["malignancy_binary"].to_numpy(dtype=np.int64)
 
     # 1. Matched 749-row validation temperature scaling for ALL 3 backbones + Equal-Logit + Val Logistic Stack
-    ckpt_t0 = {"dermfm_zero": 0.6923, "dermlip_panderm": 0.8446, "dinov2_vitb14": 0.7495}
+    import torch
+
+    ckpt_t0 = {}
+    for bk in ("dermfm_zero", "dermlip_panderm", "dinov2_vitb14"):
+        ck_meta = torch.load(ROOT / f"data/weights/v2_{bk}.pt", map_location="cpu", weights_only=False)
+        ckpt_t0[bk] = float(ck_meta["temperature"])
     matched_val_temp: dict[str, Any] = {}
     for bk in ("dermfm_zero", "dermlip_panderm", "dinov2_vitb14"):
         raw_val = logit(np.clip(val_df[f"p_{bk}"].to_numpy(float), eps, 1 - eps)) * ckpt_t0[bk]
@@ -457,6 +462,82 @@ def main() -> None:
             "stratified_melanoma": strat_mel,
         }
 
+    # Additional M3 melanoma-floor isolation comparators on primary Equal-Logit:
+    # (a) Leak-free Tier-A-only melanoma floor (n=127 Tier-A cal mel., 0 Tier-B mel.)
+    # (b) Strict per-archive local melanoma floor (each clinic calibrated strictly on its own cal melanomas; clamps when n_cal_mel < 19)
+    cal_mel_ta = cal_mel[cal_mel["source_dataset"].isin(tier_a_ds)]
+    q_mel_ta = _vovk_q(1.0 - cal_mel_ta["p_eq"].to_numpy(float), 0.05)
+    q_mel_per_arch: dict[str, float] = {}
+    n_mel_per_arch: dict[str, int] = {}
+    for ds in all_archives:
+        sub_m = cal_mel[cal_mel["source_dataset"] == ds]
+        n_mel_per_arch[ds] = int(len(sub_m))
+        q_mel_per_arch[ds] = _vovk_q(1.0 - sub_m["p_eq"].to_numpy(float), 0.05) if len(sub_m) > 0 else 1.0
+
+    # Re-evaluate Equal-Logit per-archive base calibrators under Tier-A-only floor and strict per-archive floor
+    eq_site_cals: dict[str, MondrianConformalCalibrator] = {}
+    for ds in all_archives:
+        csub = cal_df[cal_df["source_dataset"] == ds]
+        cm_ds = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=True)
+        cm_ds.fit(
+            csub["p_eq"].to_numpy(float),
+            csub["malignancy_binary"].to_numpy(int),
+            [Modality(str(x)) for x in csub["modality"]],
+            [AnatomicalDomain(str(x)) for x in csub["anatomical_domain"]],
+            _fst_list(csub),
+        )
+        eq_site_cals[ds] = cm_ds
+
+    d_ta_fl, a_ta_fl, d_pa_fl, a_pa_fl = [], [], [], []
+    for (_, r), fst in zip(test_df.iterrows(), _fst_list(test_df)):
+        ds = str(r["source_dataset"])
+        p_val = float(r["p_eq"])
+        mod = Modality(str(r["modality"]))
+        dom = AnatomicalDomain(str(r["anatomical_domain"]))
+        res_b = eq_site_cals[ds].predict(p_val, mod, dom, fst)
+        q1_b, q0_b = res_b.q_hat_malignant, res_b.q_hat_benign
+        for q_fl_val, d_list, a_list in [(q_mel_ta, d_ta_fl, a_ta_fl), (q_mel_per_arch[ds], d_pa_fl, a_pa_fl)]:
+            q1_f = max(q1_b, q_fl_val)
+            in_m = (1.0 - p_val) <= q1_f
+            in_b = p_val <= q0_b
+            d_list.append(bool(in_b and not in_m))
+            a_list.append(bool((in_b and in_m) or (not in_b and not in_m)))
+    d_ta_fl_a = np.asarray(d_ta_fl, bool)
+    a_ta_fl_a = np.asarray(a_ta_fl, bool)
+    d_pa_fl_a = np.asarray(d_pa_fl, bool)
+    a_pa_fl_a = np.asarray(a_pa_fl, bool)
+    is_mel_te = (test_df["malignancy_binary"].to_numpy(int) == 1) & (test_df["dx_11class"].astype(str).to_numpy() == "mel")
+    is_tb_te = test_df["source_dataset"].isin(tier_b_ds).to_numpy()
+
+    def _summarize_floor(d_arr: np.ndarray, a_arr: np.ndarray) -> dict[str, Any]:
+        fn = int((d_arr & (y_test == 1)).sum())
+        tn = int((d_arr & (y_test == 0)).sum())
+        nm, nb, nt = int((y_test == 1).sum()), int((y_test == 0).sum()), len(y_test)
+        return {
+            "overall_sensitivity": float(1.0 - fn / nm),
+            "overall_fn": fn,
+            "overall_specificity": float(tn / nb),
+            "overall_tn": tn,
+            "overall_abstention": float(a_arr.mean()),
+            "overall_referral_burden": float((nt - fn - tn) / nt),
+            "melanoma_all_detected": int((~d_arr[is_mel_te]).sum()),
+            "melanoma_all_sensitivity": float((~d_arr[is_mel_te]).mean()),
+            "melanoma_tier_b_detected": int((~d_arr[is_mel_te & is_tb_te]).sum()),
+            "melanoma_tier_b_sensitivity": float((~d_arr[is_mel_te & is_tb_te]).mean()),
+            "tier_b_specificity": float((d_arr[is_tb_te] & (y_test[is_tb_te] == 0)).sum() / (y_test[is_tb_te] == 0).sum()),
+        }
+
+    melanoma_floor_isolation_sensitivity = {
+        "n_cal_mel_by_archive": n_mel_per_arch,
+        "q_mel_per_archive": q_mel_per_arch,
+        "tier_a_only_n127": {
+            "n_cal_mel": int(len(cal_mel_ta)),
+            "q_mel": float(q_mel_ta),
+            **_summarize_floor(d_ta_fl_a, a_ta_fl_a),
+        },
+        "strict_per_archive": _summarize_floor(d_pa_fl_a, a_pa_fl_a),
+    }
+
     # 2. Primary Hypothesis Family A: Equal-Logit vs Standalone DermFM-Zero (DeLong + patient-cluster bootstrap Holm across 6 cohorts)
     g_test = test_df["patient_uid"].astype(str).to_numpy()
     eq_vs_fm_raw_p = {}
@@ -643,7 +724,8 @@ def main() -> None:
             c_dict[k]["holm_p_vs_equal_logit"] = hp
         vlm_equal_ref[ck] = c_dict
 
-    # Also compute Holm-Bonferroni within each cohort for the 5 primary logprob VLMs (DeLong + patient-cluster bootstrap!)
+    # Separate Holm-Bonferroni families: (a) 5 primary logprob VLMs per cohort (+2 Gemini on Nested-120),
+    # and (b) 5 verbalized JSON tie-collapse comparators on OVERALL_500 (DeLong + patient-cluster bootstrap!)
     vlm_logprob5_holm: dict[str, dict[str, float]] = {}
     vlm_logprob5_boot_holm: dict[str, dict[str, float]] = {}
     lp5_keys = [
@@ -653,12 +735,21 @@ def main() -> None:
         "medgemma_4b_it_logprob",
         "medgemma_27b_it_logprob",
     ]
+    vb5_keys = [
+        "qwen2_5_vl_3b_instruct_verbal",
+        "qwen2_5_vl_7b_verbal",
+        "qwen2_5_vl_32b_verbal",
+        "medgemma_4b_it_verbal",
+        "medgemma_27b_it_verbal",
+    ]
     for ck in ("OVERALL_500", "TIER_B_EXTERNAL_303", "FST_IV_VI_218", "ACRAL_113", "NESTED_120"):
         keys_f = lp5_keys + (["gemini_3_5_flash_verbal", "gemini_3_5_flash_lite_verbal"] if ck == "NESTED_120" else [])
         raw_5 = {k: float(vlm_equal_ref[ck][k]["delong_p_vs_equal_logit"]) for k in keys_f}
         boot_5 = {k: float(vlm_equal_ref[ck][k]["cluster_boot_p_vs_equal_logit"]) for k in keys_f}
         vlm_logprob5_holm[ck] = _holm_adjust(raw_5)
         vlm_logprob5_boot_holm[ck] = _holm_adjust(boot_5)
+    vlm_verbal5_holm = _holm_adjust({k: float(vlm_equal_ref["OVERALL_500"][k]["delong_p_vs_equal_logit"]) for k in vb5_keys})
+    vlm_verbal5_boot_holm = _holm_adjust({k: float(vlm_equal_ref["OVERALL_500"][k]["cluster_boot_p_vs_equal_logit"]) for k in vb5_keys})
 
     # Single-view dermoscopy-only Equal-Logit sensitivity on VLM-500 (M4 fix) + VLM calibration & 5-vs-6 bounds (D11/M4)
     sv_path = ROOT / "data/processed/vlm500_equal_logit_single_view.parquet"
@@ -706,6 +797,7 @@ def main() -> None:
         "val_746_overlap_sensitivity": val_746_sensitivity,
         "table1_matched_749": table1_matched,
         "per_archive_site_conformal": per_archive_site_conformal,
+        "melanoma_floor_isolation_sensitivity": melanoma_floor_isolation_sensitivity,
         "equal_logit_vs_dermfm_delong_raw_p": eq_vs_fm_raw_p,
         "equal_logit_vs_dermfm_holm_p": eq_vs_fm_holm,
         "equal_logit_vs_dermfm_cluster_boot_raw_p": eq_vs_fm_boot_raw_p,
@@ -714,6 +806,8 @@ def main() -> None:
         "vlm500_vs_equal_logit_primary": vlm_equal_ref,
         "vlm500_primary_logprob_holm_p": vlm_logprob5_holm,
         "vlm500_primary_logprob_cluster_boot_holm_p": vlm_logprob5_boot_holm,
+        "vlm500_verbal5_holm_p": vlm_verbal5_holm,
+        "vlm500_verbal5_cluster_boot_holm_p": vlm_verbal5_boot_holm,
         "vlm500_single_view_equal_logit_sensitivity": single_view_sens,
         "vlm500_logprob_cal_and_token_bounds": vlm_cal_and_bounds,
     }

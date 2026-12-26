@@ -262,9 +262,9 @@ def main() -> int:
             flush=True,
         )
 
-    # --- A priori unlabeled ESS-Gated WCP + DR-ACI+Bank (EG-DR-ACI) on Tier-B targets ---
+    # --- Parameter-free Tibshirani p_inf-gated WCP + Vovk-guarded DR-ACI+Bank on Tier-B targets ---
     print(
-        "\n=== EG-DR-ACI Controller (a priori gate: ess_ratio>=0.10 & ess_count>=100 & wcp_abst<=0.85) ===",
+        "\n=== p_inf-Gated WCP + Vovk-Guarded DR-ACI+Bank (parameter-free gate: median p_inf_all <= alpha_fn) ===",
         flush=True,
     )
     eg_dr_results: dict[str, Any] = {}

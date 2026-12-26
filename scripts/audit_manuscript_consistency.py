@@ -104,6 +104,8 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("ak_sens_ddi2_harm", f"{ak_s['ddi2']['equal_logit_auroc_harmonized_ak1']:.4f}"),
         ("ak_sens_tb_harm", f"{ak_s['TIER_B_EXTERNAL']['equal_logit_auroc_harmonized_ak1']:.4f}"),
         ("t1_boot_holm_ov", f"{oa['equal_logit_vs_dermfm_cluster_boot_holm_p']['OVERALL']:.4f}"),
+        ("m3_ta_mel_sens", f"{100*oa['melanoma_floor_isolation_sensitivity']['tier_a_only_n127']['melanoma_all_sensitivity']:.2f}%"),
+        ("m3_pa_tb_spec", f"{100*oa['melanoma_floor_isolation_sensitivity']['strict_per_archive']['tier_b_specificity']:.2f}%"),
         ("v500_sv_eq_ov", f"{oa['vlm500_single_view_equal_logit_sensitivity']['OVERALL_500']['single_view_auroc']:.4f}"),
         ("v500_sv_eq_p139", f"{oa['vlm500_single_view_equal_logit_sensitivity']['PAIRED_139']['single_view_auroc']:.4f}"),
         ("qwen32b_5tok_median", "99.9993%"),
@@ -288,18 +290,18 @@ def main() -> int:
             pdf_txt_norm = pdf_txt.replace("\u2212", "-").replace("–", "-")
             for tok in [
                 "0.8671", "-1.047", "0.1600", "79.77%", "94.22%", "17.65%", "95.99", "32.71",
-                "95.22", "19.92", "1.14", "0.0060", "95.91", "97.50",
+                "95.22", "19.92", "1.14", "0.0060", "96.64", "97.50", "89.60%", "3.58%",
                 "97.86", "0.0379", "0.0804", "0.8446", "0.8436", "0.7315", "0.6224", "0.0285",
                 "0.0220", "0.0010", "0.5127", "0.5567", "0.9382", "0.0284", "0.8636", "0.7302",
                 "99.9993%", "10,160", "8,051", "Extended Data Table 1",
             ]:
                 if tok not in pdf_txt_norm:
                     pdf_missing_tokens.append(tok)
-            if "Table 4: Extended Data Table 1" in pdf_txt_norm or "safety-guaranteed" in pdf_txt_norm.lower():
+            if "Table 4: Extended Data Table 1" in pdf_txt_norm or "safety-guaranteed" in pdf_txt_norm.lower() or "non-Mondrian" in pdf_txt_norm:
                 pdf_missing_tokens.append("REGRESSION_FOUND_IN_PDF")
             s_reader = pypdf.PdfReader(str(suppl_pdf_path))
             s_txt = "\n".join((p.extract_text() or "") for p in s_reader.pages)
-            for stok in ["0.8436", "0.5829", "99.9966%", "99.8393%", "61.81", "0.8965"]:
+            for stok in ["0.8436", "0.5829", "99.9966%", "99.8393%", "61.81", "0.8965", "89.60", "3.58", "STARD-AI Checklist (30 Items)", "TRIPOD-LLM Checklist (19 Items)"]:
                 if stok not in s_txt:
                     pdf_missing_tokens.append(f"SUPPL:{stok}")
         except Exception as exc:

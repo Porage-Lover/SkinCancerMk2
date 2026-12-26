@@ -473,71 +473,100 @@ def _recompute_dataset_accounting_and_extras() -> None:
         "equal_logit_missed_melanoma": int((fn_df["dx_11class"].astype(str) == "mel").sum()),
         "test_total_malignant": int((test_df["malignancy_binary"] == 1).sum()),
         "test_total_melanoma": int(((test_df["malignancy_binary"] == 1) & (test_df["dx_11class"].astype(str) == "mel")).sum()),
-        "test_malignant_by_dx": test_df.loc[test_df["malignancy_binary"] == 1, "dx_11class"].astype(str).value_counts().to_dict(),
+        "test_malignant_by_dx": (
+            test_df.loc[test_df["malignancy_binary"] == 1, "dx_11class"]
+            .fillna("mal_oth")
+            .astype(str)
+            .value_counts()
+            .to_dict()
+        ),
         "val_749_prevalence": float(clean_df[(clean_df["split"] == "val") & in_scope_mask]["malignancy_binary"].mean()),
         "tier_a_cal_prevalence": float(cal_df[~cal_df["source_dataset"].isin(tier_b_ds)]["malignancy_binary"].mean()),
     }
 
-    # 3. Recompute low-shot static external calibration curve on PRIMARY Equal-Logit (M1 fix: ZERO stratum-switching splice!)
-    # Consistently holds fst_stratified_dermoscopy_enabled=True on strictly local external draws (n=0..50%),
-    # AND archives disconnected zero-shot Tier-A pooled fallback (fst_derm=False, identical to Table 2a) separately.
+    # 3. Recompute low-shot static external calibration curves on PRIMARY Equal-Logit (M1 clean separation):
+    # - MRA_MIDAS: TRUE single-clinic local draws strictly from MRA-MIDAS patients (n_cal in 25, 50, 100, 200, 50% [~480], ZERO Tier-A / DDI pooling!)
+    # - FST_IV_VI: Explicitly labeled POOLED 3-clinic Tier-B draws (n_cal in 25, 50, 100, 200, 50% [~1,130], ZERO Tier-A pooling!)
+    # - Disconnected zero-shot Tier-A pooled fallback (fst_derm=False, identical to Table 2a) stored separately.
     rng = np.random.default_rng(42)
     ta_cal = cal_df[~cal_df["source_dataset"].isin(tier_b_ds)].copy()
     tb_all = clean_df[clean_df["split"].isin(["cal", "test"]) & in_scope_mask & clean_df["source_dataset"].isin(tier_b_ds)].copy()
+    mra_all = tb_all[tb_all["source_dataset"] == "mra_midas"].copy()
     wcp_targets = stats["shift_conformal_adaptation"]["wcp_by_target"]
     low_shot: dict[str, Any] = {}
-    for budget_key, n_b in [("0", 0), ("25", 25), ("50", 50), ("100", 100), ("200", 200), ("50pct", -1)]:
-        mra_sens, mra_spec, fst_sens, fst_spec, actual_ns = [], [], [], [], []
-        pats = tb_all["patient_uid"].astype(str).unique()
-        n_draws = 1 if n_b == 0 else 20
-        for draw in range(n_draws):
-            if n_b == 0:
-                # Constant fst_stratified_dermoscopy_enabled=True with 0 external samples (pure Tier-A FST-stratified)
-                cal_sub = ta_cal
-                ev_sub = tb_all
-                actual_ns.append(0)
-            else:
-                perm = rng.permutation(pats)
-                target_n = len(tb_all) // 2 if n_b == -1 else n_b
-                chosen_p = []
-                cnt = 0
-                pat_counts = tb_all["patient_uid"].astype(str).value_counts().to_dict()
-                for pt in perm:
-                    chosen_p.append(pt)
-                    cnt += pat_counts[pt]
-                    if cnt >= target_n:
-                        break
-                chosen_set = set(chosen_p)
-                ext_c = tb_all[tb_all["patient_uid"].astype(str).isin(chosen_set)]
-                ev_sub = tb_all[~tb_all["patient_uid"].astype(str).isin(chosen_set)]
-                # Pure local external site calibration (no Tier-A PAD-UFES-20 pooling!)
-                cal_sub = ext_c
-                actual_ns.append(len(ext_c))
-            cm = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=True)
-            cm.fit(
-                cal_sub["p_eq"].to_numpy(float),
-                cal_sub["malignancy_binary"].to_numpy(int),
-                [Modality(str(x)) for x in cal_sub["modality"]],
-                [AnatomicalDomain(str(x)) for x in cal_sub["anatomical_domain"]],
-                _fst_list(cal_sub),
+    for budget_key, n_b in [("25", 25), ("50", 50), ("100", 100), ("200", 200), ("50pct", -1)]:
+        mra_sens, mra_spec, mra_actual_ns = [], [], []
+        fst_sens, fst_spec, tb_actual_ns = [], [], []
+        mra_pats = mra_all["patient_uid"].astype(str).unique()
+        mra_pat_counts = mra_all["patient_uid"].astype(str).value_counts().to_dict()
+        tb_pats = tb_all["patient_uid"].astype(str).unique()
+        tb_pat_counts = tb_all["patient_uid"].astype(str).value_counts().to_dict()
+        for _ in range(20):
+            # (a) True single-clinic MRA-MIDAS local draw
+            perm_m = rng.permutation(mra_pats)
+            target_m = len(mra_all) // 2 if n_b == -1 else n_b
+            chosen_m, cnt_m = [], 0
+            for pt in perm_m:
+                chosen_m.append(pt)
+                cnt_m += mra_pat_counts[pt]
+                if cnt_m >= target_m:
+                    break
+            set_m = set(chosen_m)
+            c_m = mra_all[mra_all["patient_uid"].astype(str).isin(set_m)]
+            e_m = mra_all[~mra_all["patient_uid"].astype(str).isin(set_m)]
+            mra_actual_ns.append(len(c_m))
+            cm_m = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=True)
+            cm_m.fit(
+                c_m["p_eq"].to_numpy(float),
+                c_m["malignancy_binary"].to_numpy(int),
+                [Modality(str(x)) for x in c_m["modality"]],
+                [AnatomicalDomain(str(x)) for x in c_m["anatomical_domain"]],
+                _fst_list(c_m),
             )
-            ev_mods = [Modality(str(x)) for x in ev_sub["modality"]]
-            ev_doms = [AnatomicalDomain(str(x)) for x in ev_sub["anatomical_domain"]]
-            ev_fsts = _fst_list(ev_sub)
-            ev_ps = ev_sub["p_eq"].to_numpy(float)
-            ev_disch = np.array([cm.predict(float(ev_ps[i]), ev_mods[i], ev_doms[i], ev_fsts[i]).prediction_set == ["benign"] for i in range(len(ev_sub))])
-            for msk, s_arr, sp_arr in [
-                (ev_sub["source_dataset"].to_numpy() == "mra_midas", mra_sens, mra_spec),
-                (ev_sub["fst_clinician"].isin([4, 5, 6]).to_numpy(), fst_sens, fst_spec),
-            ]:
-                yg = ev_sub["malignancy_binary"].to_numpy(int)[msk]
-                dg = ev_disch[msk]
-                nm, nb = int((yg == 1).sum()), int((yg == 0).sum())
-                if nm > 0 and nb > 0:
-                    s_arr.append(1.0 - float(((yg == 1) & dg).sum()) / nm)
-                    sp_arr.append(float(((yg == 0) & dg).sum()) / nb)
+            em_mods = [Modality(str(x)) for x in e_m["modality"]]
+            em_doms = [AnatomicalDomain(str(x)) for x in e_m["anatomical_domain"]]
+            em_fsts = _fst_list(e_m)
+            em_ps = e_m["p_eq"].to_numpy(float)
+            em_disch = np.array([cm_m.predict(float(em_ps[i]), em_mods[i], em_doms[i], em_fsts[i]).prediction_set == ["benign"] for i in range(len(e_m))])
+            ym = e_m["malignancy_binary"].to_numpy(int)
+            mra_sens.append(1.0 - float(((ym == 1) & em_disch).sum()) / int((ym == 1).sum()))
+            mra_spec.append(float(((ym == 0) & em_disch).sum()) / int((ym == 0).sum()))
+
+            # (b) Pooled 3-clinic Tier-B draw for FST IV-VI
+            perm_t = rng.permutation(tb_pats)
+            target_t = len(tb_all) // 2 if n_b == -1 else n_b
+            chosen_t, cnt_t = [], 0
+            for pt in perm_t:
+                chosen_t.append(pt)
+                cnt_t += tb_pat_counts[pt]
+                if cnt_t >= target_t:
+                    break
+            set_t = set(chosen_t)
+            c_t = tb_all[tb_all["patient_uid"].astype(str).isin(set_t)]
+            e_t = tb_all[~tb_all["patient_uid"].astype(str).isin(set_t)]
+            tb_actual_ns.append(len(c_t))
+            cm_t = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=True)
+            cm_t.fit(
+                c_t["p_eq"].to_numpy(float),
+                c_t["malignancy_binary"].to_numpy(int),
+                [Modality(str(x)) for x in c_t["modality"]],
+                [AnatomicalDomain(str(x)) for x in c_t["anatomical_domain"]],
+                _fst_list(c_t),
+            )
+            msk_f = e_t["fst_clinician"].isin([4, 5, 6]).to_numpy()
+            et_f = e_t.loc[msk_f]
+            ef_mods = [Modality(str(x)) for x in et_f["modality"]]
+            ef_doms = [AnatomicalDomain(str(x)) for x in et_f["anatomical_domain"]]
+            ef_fsts = _fst_list(et_f)
+            ef_ps = et_f["p_eq"].to_numpy(float)
+            ef_disch = np.array([cm_t.predict(float(ef_ps[i]), ef_mods[i], ef_doms[i], ef_fsts[i]).prediction_set == ["benign"] for i in range(len(et_f))])
+            yf = et_f["malignancy_binary"].to_numpy(int)
+            if int((yf == 1).sum()) > 0 and int((yf == 0).sum()) > 0:
+                fst_sens.append(1.0 - float(((yf == 1) & ef_disch).sum()) / int((yf == 1).sum()))
+                fst_spec.append(float(((yf == 0) & ef_disch).sum()) / int((yf == 0).sum()))
         low_shot[budget_key] = {
-            "mean_actual_n_cal": float(np.mean(actual_ns)),
+            "mean_actual_n_cal_mra_single_site": float(np.mean(mra_actual_ns)),
+            "mean_actual_n_cal_tier_b_pooled": float(np.mean(tb_actual_ns)),
             "cohorts": {
                 "MRA_MIDAS": {
                     "sensitivity_mean": float(np.mean(mra_sens)),
