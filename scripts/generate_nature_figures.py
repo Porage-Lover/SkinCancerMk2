@@ -190,7 +190,7 @@ def generate_fig1_study_design() -> None:
     _box(
         ax, 0.020, 0.085, 0.210, 0.195,
         "Leakage & Equity Firewalls",
-        "401-stem overlap filter (−5 rows)\nClinician FST excluded from inputs\nSubungual / mucosal routed OOS\n5-cluster patient deduplication",
+        "401-stem overlap filter (−5 eval)\nClinician FST excluded from inputs\nSubungual / mucosal routed OOS\n5 cross-archive patient clusters locked",
         fc=OI["alert_tint"], ec=OI["vermilion"], title_color=OI["vermilion"], ls="--",
     )
 
@@ -204,7 +204,7 @@ def generate_fig1_study_design() -> None:
     _box(
         ax, 0.285, 0.305, 0.210, 0.245,
         "OOF-Selected Ensemble",
-        "Equal-logit average (primary)\n(5-fold val OOF AUROC 0.9561)\nMatched 749-row val temp. scaling\nSecondary: L2 val logistic stack\n(0.9568 in-sample / 0.9507 OOF)",
+        "Equal-logit average (primary)\n(5-fold val OOF AUROC 0.9557)\nMatched 749-row val temp. scaling\nSecondary: L2 val logistic stack\n(0.9570 in-sample / 0.9552 OOF)",
         fc="#FFFFFF", ec=OI["blue"], lw=1.05,
     )
     _box(
@@ -439,22 +439,12 @@ def generate_fig2_transfer_melanoma_dca(stats: dict) -> None:
     ax_d1 = fig.add_subplot(sub_d[0, 0])
     ax_d2 = fig.add_subplot(sub_d[0, 1])
 
-    def _load_test_p(fname: str) -> pd.DataFrame:
-        df = pd.read_parquet(PROCESSED_DIR / fname)
-        m = (df["split"] == "test") & (df["biopsy_proven"] == True) & (df["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")  # noqa: E712
-        return df.loc[m, ["lesion_uid", "malignancy_binary", "source_dataset", "p_mal"]].set_index("lesion_uid")
-
-    eps = 1e-6
-    df_dz = _load_test_p("predictions_dermfm_zero.parquet")
-    df_dl = _load_test_p("predictions_dermlip_panderm.parquet").loc[df_dz.index]
-    df_dn = _load_test_p("predictions_dinov2_vitb14.parquet").loc[df_dz.index]
-    p1 = np.clip(df_dz["p_mal"].to_numpy(dtype=np.float64), eps, 1.0 - eps)
-    p2 = np.clip(df_dl["p_mal"].to_numpy(dtype=np.float64), eps, 1.0 - eps)
-    p3 = np.clip(df_dn["p_mal"].to_numpy(dtype=np.float64), eps, 1.0 - eps)
-    z_eq = (np.log(p1 / (1.0 - p1)) + np.log(p2 / (1.0 - p2)) + np.log(p3 / (1.0 - p3))) / 3.0
-    p_eq = 1.0 / (1.0 + np.exp(-z_eq / float(oa["equal_logit_t_749"])))
-    y_eq = df_dz["malignancy_binary"].to_numpy(dtype=np.float64)
-    is_tb = df_dz["source_dataset"].isin(["mra_midas", "ddi", "ddi2"]).to_numpy()
+    df_eq = pd.read_parquet(PROCESSED_DIR / "predictions_equal_logit_m749.parquet")
+    m_te = (df_eq["split"] == "test") & (df_eq["biopsy_proven"] == True) & (df_eq["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")  # noqa: E712
+    te_eq = df_eq.loc[m_te]
+    p_eq = te_eq["p_mal"].to_numpy(dtype=np.float64)
+    y_eq = te_eq["malignancy_binary"].to_numpy(dtype=np.float64)
+    is_tb = te_eq["source_dataset"].isin(["mra_midas", "ddi", "ddi2"]).to_numpy()
 
     ece_ta = t1["equal_logit_primary"]["cohorts"]["TIER_A_INTERNAL"]["calibration"]["ece"]
     ece_tb = t1["equal_logit_primary"]["cohorts"]["TIER_B_EXTERNAL"]["calibration"]["ece"]
@@ -517,7 +507,17 @@ def generate_fig2_transfer_melanoma_dca(stats: dict) -> None:
     ax_d2.set_ylim(-0.15, 0.20)
     ax_d2.set_xticks([0.05, 0.10, 0.15, 0.20])
     ax_d2.grid(True, color="#EAEAEA", lw=0.5)
-    ax_d2.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.48, 1.01), fontsize=4.3, handlelength=0.95, columnspacing=0.55)
+    leg_d2 = [
+        plt.Line2D([0], [0], color=OI["blue"], marker="o", ms=2.4, lw=0.95, label="Conf. 20%"),
+        plt.Line2D([0], [0], color=OI["green"], marker="o", ms=2.4, lw=0.95, label="Conf. 10%"),
+        plt.Line2D([0], [0], color=OI["orange"], marker="o", ms=2.4, lw=0.95, label="Conf. 5%"),
+        plt.Line2D([0], [0], color=OI["vermilion"], marker="o", ms=2.4, lw=0.95, label="Conf. 2%"),
+        plt.Line2D([0], [0], color="#444444", ls="--", lw=0.9, label="Prior (2%, 10%)"),
+        plt.Line2D([0], [0], color=OI["purple"], ls="-.", lw=0.95, label="Mel. floor 10%"),
+        plt.Line2D([0], [0], color="#444444", ls=":", lw=0.8, label="Treat all"),
+        plt.Line2D([0], [0], color="#000000", ls="-", lw=0.7, label="Treat none"),
+    ]
+    ax_d2.legend(handles=leg_d2, frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.48, 1.01), fontsize=4.2, handlelength=0.9, columnspacing=0.45)
     ax_d2.spines["top"].set_visible(False)
     ax_d2.spines["right"].set_visible(False)
 
@@ -618,22 +618,22 @@ def generate_fig3_shift_stress_test(stats: dict) -> None:
         ("full_dr_bank_a001", "Vovk DR+Bank (0.01)", OI["blue"], "D"),
     ]
     cohort_offsets = [
-        ("TIER_B_POOLED", "Pooled", "-", (28.5, 96.8)),
-        ("DDI", "DDI", "--", (4.5, 93.4)),
-        ("DDI2", "DDI-2", ":", (27.8, 98.7)),
+        ("TIER_B_POOLED", "Pooled", "-", "#555555", (27.5, 96.3)),
+        ("DDI", "DDI", "--", "#C86D51", (3.5, 93.8)),
+        ("DDI2", "DDI-2", ":", "#3A7CA5", (15.5, 98.8)),
     ]
-    for ck, clbl, ls, lbl_xy in cohort_offsets:
+    for ck, clbl, ls, c_line, lbl_xy in cohort_offsets:
         xs_c = [100.0 * ab10[ck][vk]["effective_specificity_mean"] for vk, _, _, _ in variants]
         ys_c = [100.0 * ab10[ck][vk]["sensitivity_mean"] for vk, _, _, _ in variants]
-        ax_c.plot(xs_c, ys_c, color="#CCCCCC", ls=ls, lw=0.7, zorder=1)
+        ax_c.plot(xs_c, ys_c, color=c_line, ls=ls, lw=0.85, alpha=0.7, zorder=1)
         ax_c.annotate(
             clbl,
             xy=(xs_c[-1], ys_c[-1]),
             xytext=lbl_xy,
             fontsize=4.9,
             fontweight="bold",
-            color="#222222",
-            arrowprops=dict(arrowstyle="-", color="#666666", lw=0.6, shrinkA=1, shrinkB=4),
+            color=c_line,
+            arrowprops=dict(arrowstyle="-", color=c_line, lw=0.65, shrinkA=1, shrinkB=4),
             zorder=6,
         )
         for (vk, _, col, mk), xv, yv in zip(variants, xs_c, ys_c):
@@ -643,8 +643,8 @@ def generate_fig3_shift_stress_test(stats: dict) -> None:
     ax_c.axhline(95.0, color="#666666", lw=0.7, ls=":")
     ax_c.set_xlabel("Effective specificity after audit workload (%)", fontsize=5.8)
     ax_c.set_ylabel("Cumulative sensitivity (%)", fontsize=6.0)
-    ax_c.set_xlim(2, 38)
-    ax_c.set_ylim(86.5, 100.5)
+    ax_c.set_xlim(1.5, 34.5)
+    ax_c.set_ylim(83.5, 100.8)
     ax_c.grid(True, color="#EAEAEA", lw=0.5)
     leg_c = [plt.Line2D([0], [0], marker=mk, color=col, mec="#222222", mew=0.4, lw=0, markersize=4.0, label=lbl) for _, lbl, col, mk in variants]
     ax_c.legend(handles=leg_c, frameon=False, ncol=3, loc="lower center", bbox_to_anchor=(0.50, 1.01), fontsize=4.5, columnspacing=0.55, handletextpad=0.25)
@@ -672,8 +672,9 @@ def generate_fig3_shift_stress_test(stats: dict) -> None:
         patch.set_edgecolor("#222222")
         patch.set_linewidth(0.5)
     ax_d1.set_xticks([1.36, 3.21], ["DDI\n(all missing)", "DDI-2\n(sex/site only)"], fontsize=4.8)
-    ax_d1.set_ylabel("Predicted risk score", fontsize=5.8)
-    ax_d1.set_ylim(-0.04, 1.10)
+    ax_d1.set_ylabel("All-lesion risk score", fontsize=5.6)
+    ax_d1.set_ylim(-0.04, 1.12)
+    ax_d1.text(0.5, 0.97, "DermFM-Zero", transform=ax_d1.transAxes, ha="center", va="top", fontsize=4.5, color=OI["gray"], style="italic")
     ax_d1.grid(axis="y", color="#EAEAEA", lw=0.5)
     ax_d1.legend(
         handles=[
@@ -701,7 +702,8 @@ def generate_fig3_shift_stress_test(stats: dict) -> None:
     ax_d2.set_xticks(x_al, [r"$\alpha_{\mathrm{fn}}$=" + a for a in alphas], fontsize=4.8)
     ax_d2.set_xlim(-0.55, 2.85)
     ax_d2.set_ylabel("BALD specificity (%)", fontsize=5.8)
-    ax_d2.set_ylim(0, 95)
+    ax_d2.set_ylim(0, 96)
+    ax_d2.text(0.5, 0.97, "DermFM-Zero", transform=ax_d2.transAxes, ha="center", va="top", fontsize=4.5, color=OI["gray"], style="italic")
     ax_d2.grid(axis="y", color="#EAEAEA", lw=0.5)
     ax_d2.legend(frameon=False, ncol=1, loc="lower center", bbox_to_anchor=(0.5, 1.01), fontsize=4.7, handlelength=0.85)
     ax_d2.spines["top"].set_visible(False)
@@ -722,16 +724,9 @@ def generate_fig4_vlm500_benchmark(stats: dict) -> None:
 
     pool = pd.read_parquet(PROCESSED_DIR / "vlm500_pool.parquet")
     vpreds = pd.read_parquet(PROCESSED_DIR / "vlm500_predictions.parquet")
-    eps = 1e-6
-    df_dz = pd.read_parquet(PROCESSED_DIR / "predictions_dermfm_zero.parquet").set_index("lesion_uid")
-    df_dl = pd.read_parquet(PROCESSED_DIR / "predictions_dermlip_panderm.parquet").set_index("lesion_uid")
-    df_dn = pd.read_parquet(PROCESSED_DIR / "predictions_dinov2_vitb14.parquet").set_index("lesion_uid")
+    df_eq = pd.read_parquet(PROCESSED_DIR / "predictions_equal_logit_m749.parquet").set_index("lesion_uid")
     uids = pool["lesion_uid"].astype(str).tolist()
-    p1 = np.clip(df_dz.loc[uids, "p_mal"].to_numpy(dtype=np.float64), eps, 1.0 - eps)
-    p2 = np.clip(df_dl.loc[uids, "p_mal"].to_numpy(dtype=np.float64), eps, 1.0 - eps)
-    p3 = np.clip(df_dn.loc[uids, "p_mal"].to_numpy(dtype=np.float64), eps, 1.0 - eps)
-    z_eq = (np.log(p1 / (1.0 - p1)) + np.log(p2 / (1.0 - p2)) + np.log(p3 / (1.0 - p3))) / 3.0
-    p_eq = 1.0 / (1.0 + np.exp(-z_eq / float(oa["equal_logit_t_749"])))
+    p_eq = df_eq.loc[uids, "p_mal"].to_numpy(dtype=np.float64)
     y = pool["malignancy_binary"].to_numpy(dtype=np.int64)
 
     def _vcol(tag: str, col: str) -> np.ndarray:
@@ -872,7 +867,7 @@ def generate_fig4_vlm500_benchmark(stats: dict) -> None:
     my = [sd[t]["overall_logprob_auroc"] for t, _ in m_tags]
     ax_d1.plot(qx, qy, "o-", color=OI["vermilion"], lw=1.15, markersize=3.8, label="Qwen2.5-VL")
     ax_d1.plot(mx, my, "s-", color=OI["green"], lw=1.15, markersize=3.8, label="MedGemma")
-    for (xv, yv, (_, lbl)), (dx, dy) in zip(zip(qx, qy, q_tags), [(4.0, 0.004), (4.0, -0.006), (4.0, -0.008)]):
+    for (xv, yv, (_, lbl)), (dx, dy) in zip(zip(qx, qy, q_tags), [(5.0, 0.004), (6.5, 0.003), (6.0, -0.011)]):
         ax_d1.text(xv + dx, yv + dy, lbl, fontsize=4.8, color=OI["vermilion"], fontweight="bold")
     for (xv, yv, (_, lbl)), (dx, dy) in zip(zip(mx, my, m_tags), [(-3.0, 0.010), (4.0, -0.006)]):
         ax_d1.text(xv + dx, yv + dy, lbl, fontsize=4.8, color=OI["green"], fontweight="bold", ha="right" if dx < 0 else "left")

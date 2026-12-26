@@ -6,14 +6,14 @@
 | Section | Words | Limit | Status |
 | :--- | :---: | :---: | :---: |
 | Title | 11 | ≤ 18 | PASS |
-| Abstract | 148 | ≤ 150 | PASS |
-| Main Text (Intro + Results + Discussion) | 3782 | ≤ 4,000 | PASS |
-| — Introduction | 417 | — | — |
-| — Results | 2574 | — | — |
-| — Discussion | 791 | — | — |
+| Abstract | 149 | ≤ 150 | PASS |
+| Main Text (Intro + Results + Discussion) | 3879 | ≤ 4,000 | PASS |
+| — Introduction | 413 | — | — |
+| — Results | 2708 | — | — |
+| — Discussion | 758 | — | — |
 
 ## 2. Automated Numeric Verification (`paper_stats_verified.json`)
-- **Checks evaluated:** 144
+- **Checks evaluated:** 145
 - **Numeric mismatches (`manuscript.md`):** 0
 - **Numeric mismatches (`manuscript.tex`):** 0
 
@@ -23,11 +23,11 @@
 - Code/dropped-module leaks (`tex/md`): 0/0 
 
 ## 4. BibTeX Citation Integrity
-- Unique `\cite{}` keys: 23 | `references.bib` entries: 23 | Missing: 0 | Unused: 0 
+- Unique `\cite{}` keys: 28 | `references.bib` entries: 28 | Missing: 0 | Unused: 0 
 
 ## 5. Publication Figures, PDF & Frozen Artifacts
 - All 4 PDF+PNG figure pairs present: PASS
-- `manuscript.pdf`: PASS (495,647 bytes)
+- `manuscript.pdf`: PASS (499,800 bytes)
 - PDF text extraction check: PASS
 - Frozen weights present: PASS
 - Study caches (`flash` / `lite`): 120/120, 120/120 (PASS)

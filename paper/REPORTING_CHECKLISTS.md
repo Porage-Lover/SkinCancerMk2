@@ -28,13 +28,13 @@ Complete mapping of [manuscript.md](manuscript.md) and [manuscript.tex](manuscri
 | 12 | Mondrian conformal calibration, melanoma floor, WCP $p_\infty$ diagnostics, selective-label ACI & 8-variant ablation | Results (§2.2–2.3); Methods (§4.3–4.4); Table 2 | Complete |
 | 13 | Class imbalance & rare-histology dilution handling (label-conditional quantiles & melanoma floor) | Results (§2.2); Methods (§4.3) | Complete |
 | 14 | Internal vs. zero-shot external vs. WCP vs. IPW/Vovk-DR ACI vs. static site calibration | Results (§2.2–2.3); Tables 1–2 | Complete |
-| 15 | Metrics: AUROC, AUPRC, slope, CITL, O:E, Brier, ECE, ESS, $p_\infty$, $q_1=1$ freezes, referral burden, DCA | Tables 1–3; Figs. 2–3; Methods | Complete |
+| 15 | Metrics: AUROC, AUPRC, slope, CITL, O:E, Brier, ECE, ESS, $p_\infty$, $q_1=1$ freezes, referral burden, DCA | Tables 1–3; Figs. 2–3; Suppl. Table 1; Methods | Complete |
 | 16 | Subgroup equity reporting (FST I–III vs. IV–VI, acral, per-dataset, Tier-A/B) | Tables 1–3; Results | Complete |
 | 17 | Uncertainty quantification (1,000-resample patient-cluster bootstrap, paired DeLong, Holm–Bonferroni) | Tables 1–3; Methods (§4.5) | Complete |
 | 18 | Sensitivity analyses (AK endpoint harmonization, $C$-regularization sweep, missing-token masking, exact Vovk $S_{(k)}$) | Results (§2.1–2.3); Table 2b; Fig. 3d | Complete |
 | 19 | Participant & lesion flow accounting (`11,325 → 11,320 → 2,238` test; `2,261` external Tier-B) | Results (§2.1); Ext. Data Table 1 | Complete |
 | 20a | Overall, internal/external & subgroup diagnostic performance verbatim | Results (§2.2–2.4); Tables 1–3 | Complete |
-| 20b | Calibration reliability curves, slope, CITL, O:E, Brier & ECE | Results (§2.2); Table 1; Fig. 2d | Complete |
+| 20b | Calibration reliability curves, slope, CITL, O:E, Brier & ECE | Results (§2.2); Table 1; Suppl. Table 1; Fig. 2d | Complete |
 | 21 | Prevalence-adjusted DCA (2% primary care vs. 5%–20% specialist, spectrum-invariance assumption explicit) | Results (§2.2); Discussion; Fig. 2d | Complete |
 | 22 | Native-bfloat16 3B–32B VLM scaling benchmark (`N = 500`), verbalized-tie collapse & dual-view ablation (`n = 139`) | Results (§2.4); Table 3; Fig. 4 | Complete |
 | 23 | Full failure-mode transparency (melanoma specificity cost, WCP clamping, ACI freezes & ethical audit barrier) | Results (§2.2–2.3); Discussion | Complete |
@@ -54,7 +54,7 @@ Complete mapping of [manuscript.md](manuscript.md) and [manuscript.tex](manuscri
 | Reference standard | Histopathologic biopsy malignancy labels (100% of test & VLM-500; MRA-MIDAS strictly `midas_path`; DDI/DDI-2 native + AK sensitivity) | Results (§2.1); Methods (§4.1); Ext. Data Table 1 | Complete |
 | Leakage controls | 20-fold patient-grouped Tier-A splits, 100% Tier-B exclusion from training, 401-stem overlap filter, matched 749-row temp. scaling | Results (§2.1–2.2); Methods (§4.1–4.2) | Complete |
 | Uncertainty & indeterminate | Mondrian abstention, melanoma floor, WCP clamping, ACI $q_1=1$ freezes, 5-fold out-of-fold split conformal | Tables 1–3; Methods (§4.3–4.5) | Complete |
-| Prevalence & spectrum | Bayes-adjusted DCA across 2%–52.2% with explicit biopsy-spectrum invariance caveat | Results (§2.2); Discussion; Fig. 2d | Complete |
+| Prevalence & spectrum | Bayes-adjusted DCA across 2%–50.1% with explicit biopsy-spectrum invariance caveat | Results (§2.2); Discussion; Fig. 2d | Complete |
 | Reproducibility | Full architecture/optimizer/LoRA specs, conformal/ACI equations, exact VLM prompts/tokens & fixed seeds | Methods (§4.1–4.5); Declarations | Complete |
 
 ---
@@ -64,7 +64,7 @@ Complete mapping of [manuscript.md](manuscript.md) and [manuscript.tex](manuscri
 | Item | Requirement | Location in Manuscript | Status |
 | :--- | :--- | :--- | :---: |
 | Model identities & precision | `Qwen2.5-VL-3B/7B/32B-Instruct`, `MedGemma-4B/27B-IT` (strict native 16-bit bfloat16, 0 quantization); `Gemini 3.5 Flash/Flash-Lite` | Results (§2.4); Table 3; Methods (§4.5) | Complete |
-| Prompts & inputs | Verbatim forced Yes/No log-odds prompt, structured JSON schema, matched age/sex/site/modality metadata, single-view dermoscopy-first rule | Methods (§4.5) | Complete |
+| Prompts & inputs | Verbatim forced Yes/No log-odds prompt, structured JSON schema, Gemini 3.5 API parameters & verbatim prompts, matched metadata, single-view dermoscopy-first rule | Methods (§4.5); Suppl. Table 3 | Complete |
 | Continuous vs. verbalized scores | Exact first-token log-odds (`Yes`/`No` 6-variant logsumexp, Qwen-32B residual mass bound) vs. verbalized JSON tie collapse | Results (§2.4); Table 3; Fig. 4b; Methods (§4.5) | Complete |
 | Dual-view ablation & scaling | Controlled 139-case dual-view paired ablation (4B/7B) and logit-saturation vs. Simpson's paradox diagnostics (3B–32B) | Results (§2.4); Fig. 4d | Complete |
 | Pretraining overlap & hardware | Explicit disclosure of closed-corpus VLM contamination bounds and Apple MPS vs. CUDA bfloat16 hardware split | Discussion; Methods (§4.5) | Complete |

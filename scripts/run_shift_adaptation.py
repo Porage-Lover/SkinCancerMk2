@@ -21,7 +21,10 @@ PAPER_STATS_PATH = PROCESSED_DIR / "paper_stats_verified.json"
 
 
 def main() -> int:
-    df = pd.read_parquet(PROCESSED_DIR / "predictions_dermfm_zero.parquet")
+    # Unified Primary Model (M1 fix): Primary Equal-Logit probabilities (true raw-logit average, matched-749 T*)
+    # paired with 512-dim DermFM-Zero fused representation z_joint for covariate-shift WCP domain classifiers.
+    eq_path = PROCESSED_DIR / "predictions_equal_logit_m749.parquet"
+    df = pd.read_parquet(eq_path if eq_path.exists() else PROCESSED_DIR / "predictions_dermfm_zero.parquet")
     bp = df[
         (df["biopsy_proven"] == True)  # noqa: E712
         & (df["anatomical_domain"] != AnatomicalDomain.OUT_OF_SCOPE_NAIL_MUCOSAL.value)

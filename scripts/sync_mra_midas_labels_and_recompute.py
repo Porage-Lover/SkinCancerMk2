@@ -97,7 +97,7 @@ def _rebuild_clean_ground_truth_map() -> tuple[dict[str, tuple[int, str | None]]
     is_mal = sum(gt_map[str(u)][0] for u in mra_is["lesion_uid"])
     test_mal = sum(gt_map[str(u)][0] for u in mra_is.loc[mra_is["split"] == "test", "lesion_uid"])
     assert is_mal == 467 and test_mal == 235, f"Unexpected MRA counts: is_mal={is_mal}, test_mal={test_mal}"
-    print(f"Verified 100% exact raw-CSV ground truth: MRA-MIDAS in-scope mal={is_mal}/960 (test={test_mal}/486).")
+    print(f"Verified 100% exact raw-CSV ground truth: MRA-MIDAS in-scope mal={is_mal}/960 (test={test_mal}/486) + DDI dx_11class hyphen normalization.")
     return gt_map, 96
 
 
@@ -111,6 +111,7 @@ def _sync_parquets(gt_map: dict[str, tuple[int, str | None]]) -> None:
         "predictions_ensemble.parquet",
         "vlm500_pool.parquet",
         "vlm500_predictions.parquet",
+        "ablation_missing_metadata.parquet",
     ]
     for fname in targets:
         p = PROCESSED / fname
@@ -163,100 +164,146 @@ def _recompute_dataset_accounting_and_extras() -> None:
     raw_df = pd.read_parquet(PROCESSED / "master_index.parquet")
     clean_df = pd.read_parquet(PROCESSED / "master_index_clean_eval.parquet")
 
-    # 1. Recompute exact dataset_accounting
-    by_ds: dict[str, Any] = {}
-    for ds in ["milk10k", "bald", "derm7pt", "pad_ufes_20", "mra_midas", "ddi", "ddi2"]:
-        sub = raw_df[raw_df["source_dataset"] == ds]
-        test_is = sub[(sub["split"] == "test") & (sub["biopsy_proven"] == True) & (sub["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")]  # noqa: E712
-        by_ds[ds] = {
-            "n_lesions": int(len(sub)),
-            "n_patients": int(sub["patient_uid"].nunique()),
-            "n_explicit_patient_id": int(sub["has_explicit_patient_id"].sum()),
-            "n_biopsy_proven": int(sub["biopsy_proven"].sum()),
-            "biopsy_proven_pct": float(100.0 * sub["biopsy_proven"].mean()),
-            "n_malignant": int(sub["malignancy_binary"].sum()),
-            "malignant_pct": float(100.0 * sub["malignancy_binary"].mean()),
+    def _summarize_table(df_in: pd.DataFrame) -> tuple[dict[str, Any], dict[str, Any]]:
+        by_d: dict[str, Any] = {}
+        for ds in ["milk10k", "bald", "derm7pt", "pad_ufes_20", "mra_midas", "ddi", "ddi2"]:
+            sub = df_in[df_in["source_dataset"] == ds]
+            test_is = sub[(sub["split"] == "test") & (sub["biopsy_proven"] == True) & (sub["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")]  # noqa: E712
+            by_d[ds] = {
+                "n_lesions": int(len(sub)),
+                "n_patients": int(sub["patient_uid"].nunique()),
+                "n_explicit_patient_id": int(sub["has_explicit_patient_id"].sum()),
+                "n_biopsy_proven": int(sub["biopsy_proven"].sum()),
+                "biopsy_proven_pct": float(100.0 * sub["biopsy_proven"].mean()),
+                "n_malignant": int(sub["malignancy_binary"].sum()),
+                "malignant_pct": float(100.0 * sub["malignancy_binary"].mean()),
+                "splits": {
+                    "train": int((sub["split"] == "train").sum()),
+                    "val": int((sub["split"] == "val").sum()),
+                    "cal": int((sub["split"] == "cal").sum()),
+                    "test": int((sub["split"] == "test").sum()),
+                    "unbiopsied_aux": int((sub["split"] == "unbiopsied_aux").sum()),
+                    "test_in_scope": int(len(test_is)),
+                    "test_in_scope_malignant": int(test_is["malignancy_binary"].sum()),
+                },
+                "modalities": {
+                    "paired": int((sub["modality"].astype(str).str.lower() == "paired").sum()),
+                    "dermoscopic": int((sub["modality"].astype(str).str.lower() == "dermoscopic").sum()),
+                    "clinical": int((sub["modality"].astype(str).str.lower() == "clinical").sum()),
+                },
+                "fst_strata": {
+                    "FST_I_III": int(sub["fst_clinician"].isin([1, 2, 3]).sum()),
+                    "FST_IV_VI": int(sub["fst_clinician"].isin([4, 5, 6]).sum()),
+                    "UNKNOWN_FST": int(sub["fst_clinician"].isna().sum()),
+                },
+                "domains": {
+                    "NON_ACRAL_CUTANEOUS": int((sub["anatomical_domain"] == "NON_ACRAL_CUTANEOUS").sum()),
+                    "ACRAL_GLABROUS": int((sub["anatomical_domain"] == "ACRAL_GLABROUS").sum()),
+                    "OUT_OF_SCOPE_NAIL_MUCOSAL": int((sub["anatomical_domain"] == "OUT_OF_SCOPE_NAIL_MUCOSAL").sum()),
+                },
+                "has_ruler_label_count": int(sub["has_ruler_label"].sum()),
+                "tier": "A_INTERNAL" if ds in {"milk10k", "bald", "derm7pt", "pad_ufes_20"} else "B_LODO_EXTERNAL",
+            }
+        test_is_all = df_in[(df_in["split"] == "test") & (df_in["biopsy_proven"] == True) & (df_in["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")]  # noqa: E712
+        tot = {
+            "n_lesions": int(len(df_in)),
+            "n_patients": int(df_in["patient_uid"].nunique()),
+            "n_explicit_patient_id": int(df_in["has_explicit_patient_id"].sum()),
+            "n_biopsy_proven": int(df_in["biopsy_proven"].sum()),
+            "biopsy_proven_pct": float(100.0 * df_in["biopsy_proven"].mean()),
+            "n_malignant": int(df_in["malignancy_binary"].sum()),
+            "malignant_pct": float(100.0 * df_in["malignancy_binary"].mean()),
             "splits": {
-                "train": int((sub["split"] == "train").sum()),
-                "val": int((sub["split"] == "val").sum()),
-                "cal": int((sub["split"] == "cal").sum()),
-                "test": int((sub["split"] == "test").sum()),
-                "unbiopsied_aux": int((sub["split"] == "unbiopsied_aux").sum()),
-                "test_in_scope": int(len(test_is)),
-                "test_in_scope_malignant": int(test_is["malignancy_binary"].sum()),
+                "train": int((df_in["split"] == "train").sum()),
+                "val": int((df_in["split"] == "val").sum()),
+                "cal": int((df_in["split"] == "cal").sum()),
+                "test": int((df_in["split"] == "test").sum()),
+                "unbiopsied_aux": int((df_in["split"] == "unbiopsied_aux").sum()),
+                "test_in_scope": int(len(test_is_all)),
+                "test_in_scope_malignant": int(test_is_all["malignancy_binary"].sum()),
             },
             "modalities": {
-                "paired": int((sub["modality"].astype(str).str.lower() == "paired").sum()),
-                "dermoscopic": int((sub["modality"].astype(str).str.lower() == "dermoscopic").sum()),
-                "clinical": int((sub["modality"].astype(str).str.lower() == "clinical").sum()),
+                "paired": int((df_in["modality"].astype(str).str.lower() == "paired").sum()),
+                "dermoscopic": int((df_in["modality"].astype(str).str.lower() == "dermoscopic").sum()),
+                "clinical": int((df_in["modality"].astype(str).str.lower() == "clinical").sum()),
             },
             "fst_strata": {
-                "FST_I_III": int(sub["fst_clinician"].isin([1, 2, 3]).sum()),
-                "FST_IV_VI": int(sub["fst_clinician"].isin([4, 5, 6]).sum()),
-                "UNKNOWN_FST": int(sub["fst_clinician"].isna().sum()),
+                "FST_I_III": int(df_in["fst_clinician"].isin([1, 2, 3]).sum()),
+                "FST_IV_VI": int(df_in["fst_clinician"].isin([4, 5, 6]).sum()),
+                "UNKNOWN_FST": int(df_in["fst_clinician"].isna().sum()),
             },
             "domains": {
-                "NON_ACRAL_CUTANEOUS": int((sub["anatomical_domain"] == "NON_ACRAL_CUTANEOUS").sum()),
-                "ACRAL_GLABROUS": int((sub["anatomical_domain"] == "ACRAL_GLABROUS").sum()),
-                "OUT_OF_SCOPE_NAIL_MUCOSAL": int((sub["anatomical_domain"] == "OUT_OF_SCOPE_NAIL_MUCOSAL").sum()),
+                "NON_ACRAL_CUTANEOUS": int((df_in["anatomical_domain"] == "NON_ACRAL_CUTANEOUS").sum()),
+                "ACRAL_GLABROUS": int((df_in["anatomical_domain"] == "ACRAL_GLABROUS").sum()),
+                "OUT_OF_SCOPE_NAIL_MUCOSAL": int((df_in["anatomical_domain"] == "OUT_OF_SCOPE_NAIL_MUCOSAL").sum()),
             },
-            "has_ruler_label_count": int(sub["has_ruler_label"].sum()),
-            "tier": "A_INTERNAL" if ds in {"milk10k", "bald", "derm7pt", "pad_ufes_20"} else "B_LODO_EXTERNAL",
+            "has_ruler_label_count": int(df_in["has_ruler_label"].sum()),
+            "tier": "ALL",
         }
+        return by_d, tot
 
-    test_is_all = raw_df[(raw_df["split"] == "test") & (raw_df["biopsy_proven"] == True) & (raw_df["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")]  # noqa: E712
-    stats["dataset_accounting"]["by_dataset_raw"] = by_ds
-    stats["dataset_accounting"]["total_raw"] = {
-        "n_lesions": int(len(raw_df)),
-        "n_patients": int(raw_df["patient_uid"].nunique()),
-        "n_explicit_patient_id": int(raw_df["has_explicit_patient_id"].sum()),
-        "n_biopsy_proven": int(raw_df["biopsy_proven"].sum()),
-        "biopsy_proven_pct": float(100.0 * raw_df["biopsy_proven"].mean()),
-        "n_malignant": int(raw_df["malignancy_binary"].sum()),
-        "malignant_pct": float(100.0 * raw_df["malignancy_binary"].mean()),
-        "splits": {
-            "train": int((raw_df["split"] == "train").sum()),
-            "val": int((raw_df["split"] == "val").sum()),
-            "cal": int((raw_df["split"] == "cal").sum()),
-            "test": int((raw_df["split"] == "test").sum()),
-            "unbiopsied_aux": int((raw_df["split"] == "unbiopsied_aux").sum()),
-            "test_in_scope": int(len(test_is_all)),
-            "test_in_scope_malignant": int(test_is_all["malignancy_binary"].sum()),
-        },
-        "modalities": {
-            "paired": int((raw_df["modality"].astype(str).str.lower() == "paired").sum()),
-            "dermoscopic": int((raw_df["modality"].astype(str).str.lower() == "dermoscopic").sum()),
-            "clinical": int((raw_df["modality"].astype(str).str.lower() == "clinical").sum()),
-        },
-        "fst_strata": {
-            "FST_I_III": int(raw_df["fst_clinician"].isin([1, 2, 3]).sum()),
-            "FST_IV_VI": int(raw_df["fst_clinician"].isin([4, 5, 6]).sum()),
-            "UNKNOWN_FST": int(raw_df["fst_clinician"].isna().sum()),
-        },
-        "domains": {
-            "NON_ACRAL_CUTANEOUS": int((raw_df["anatomical_domain"] == "NON_ACRAL_CUTANEOUS").sum()),
-            "ACRAL_GLABROUS": int((raw_df["anatomical_domain"] == "ACRAL_GLABROUS").sum()),
-            "OUT_OF_SCOPE_NAIL_MUCOSAL": int((raw_df["anatomical_domain"] == "OUT_OF_SCOPE_NAIL_MUCOSAL").sum()),
-        },
-        "has_ruler_label_count": int(raw_df["has_ruler_label"].sum()),
-        "tier": "ALL",
-    }
+    by_ds_raw, tot_raw = _summarize_table(raw_df)
+    by_ds_clean, tot_clean = _summarize_table(clean_df)
+    stats["dataset_accounting"]["by_dataset_raw"] = by_ds_raw
+    stats["dataset_accounting"]["total_raw"] = tot_raw
+    stats["dataset_accounting"]["by_dataset_clean_eval"] = by_ds_clean
+    stats["dataset_accounting"]["total_clean_eval"] = tot_clean
+
+    # Refresh reader_study_pool_120 (Nested-120) ground-truth malignant counts cleanly (57/63 post-MRA-MIDAS repair)
+    pool500_sync = pd.read_parquet(PROCESSED / "vlm500_pool.parquet")
+    n120_sync = pool500_sync[pool500_sync["in_gemini120"] == True]  # noqa: E712
+    if len(n120_sync) == 120:
+        stats["dataset_accounting"]["reader_study_pool_120"]["n_malignant"] = int(n120_sync["malignancy_binary"].sum())
+        stats["dataset_accounting"]["reader_study_pool_120"]["n_benign"] = int((n120_sync["malignancy_binary"] == 0).sum())
+
+    # Refresh ablations.missing_metadata_masking on repaired ablation_missing_metadata.parquet (M6 fix)
+    ab_p = PROCESSED / "ablation_missing_metadata.parquet"
+    if ab_p.exists():
+        ab_df = pd.read_parquet(ab_p)
+        ab_cohorts: dict[str, Any] = {}
+        for cname, cmask in [
+            ("ddi", ab_df["source_dataset"] == "ddi"),
+            ("ddi2", ab_df["source_dataset"] == "ddi2"),
+            ("FST_IV_VI", ab_df["fst_stratum"] == "FST_IV_VI"),
+            ("ALL_TEST", np.ones(len(ab_df), dtype=bool)),
+        ]:
+            sub_ab = ab_df[cmask]
+            y_ab = sub_ab["malignancy_binary"].to_numpy(int)
+            pm = sub_ab["p_mal_masked"].to_numpy(float)
+            pu = sub_ab["p_mal_unmasked"].to_numpy(float)
+            def _qstats(arr: np.ndarray) -> dict[str, float]:
+                return {
+                    "median": float(np.median(arr)),
+                    "q25": float(np.quantile(arr, 0.25)),
+                    "q75": float(np.quantile(arr, 0.75)),
+                    "mean": float(np.mean(arr)),
+                }
+            auc_m = float(roc_auc_score(y_ab, pm))
+            auc_u = float(roc_auc_score(y_ab, pu))
+            ab_cohorts[cname] = {
+                "n": int(len(sub_ab)),
+                "n_patients": int(sub_ab["patient_uid"].nunique()),
+                "n_malignant": int((y_ab == 1).sum()),
+                "n_benign": int((y_ab == 0).sum()),
+                "masked_p_mal_all": _qstats(pm),
+                "unmasked_p_mal_all": _qstats(pu),
+                "masked_p_mal_malignant": _qstats(pm[y_ab == 1]),
+                "unmasked_p_mal_malignant": _qstats(pu[y_ab == 1]),
+                "masked_p_mal_benign": _qstats(pm[y_ab == 0]),
+                "unmasked_p_mal_benign": _qstats(pu[y_ab == 0]),
+                "masked_auroc": {"auroc": auc_m},
+                "unmasked_auroc": {"auroc": auc_u},
+                "delta_auroc": float(auc_m - auc_u),
+            }
+        stats["ablations"]["missing_metadata_masking"]["cohorts"] = ab_cohorts
 
     # 2. Equal-Logit Pareto sweep (alpha_fn = 0.01..0.20) + AK-harmonization sensitivity + M5 exact diagnostics
+    df_eq = pd.read_parquet(PROCESSED / "predictions_equal_logit_m749.parquet").set_index("lesion_uid")
     df_dz = pd.read_parquet(PROCESSED / "predictions_dermfm_zero.parquet").set_index("lesion_uid")
-    df_dl = pd.read_parquet(PROCESSED / "predictions_dermlip_panderm.parquet").set_index("lesion_uid")
-    df_dn = pd.read_parquet(PROCESSED / "predictions_dinov2_vitb14.parquet").set_index("lesion_uid")
-    oa = stats["option_a_v2_stats"]
-    t_eq = float(oa["equal_logit_t_749"])
-    eps = 1e-6
-
     all_uids = clean_df["lesion_uid"].astype(str).tolist()
-    p1 = np.clip(df_dz.loc[all_uids, "p_mal"].to_numpy(float), eps, 1 - eps)
-    p2 = np.clip(df_dl.loc[all_uids, "p_mal"].to_numpy(float), eps, 1 - eps)
-    p3 = np.clip(df_dn.loc[all_uids, "p_mal"].to_numpy(float), eps, 1 - eps)
     clean_df = clean_df.copy()
-    clean_df["p_eq"] = expit((logit(p1) + logit(p2) + logit(p3)) / 3.0 / t_eq)
-    clean_df["p_dz"] = p1
+    clean_df["p_eq"] = df_eq.loc[all_uids, "p_mal"].to_numpy(float)
+    clean_df["p_dz"] = df_dz.loc[all_uids, "p_mal"].to_numpy(float)
 
     in_scope_mask = (clean_df["biopsy_proven"] == True) & (clean_df["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")  # noqa: E712
     cal_df = clean_df[(clean_df["split"] == "cal") & in_scope_mask].copy()
@@ -415,39 +462,56 @@ def _recompute_dataset_accounting_and_extras() -> None:
         "tier_a_cal_prevalence": float(cal_df[~cal_df["source_dataset"].isin(tier_b_ds)]["malignancy_binary"].mean()),
     }
 
-    # 3. Recompute low-shot static external calibration curve on corrected MRA-MIDAS labels (DermFM-Zero & Equal-Logit)
+    # 3. Recompute low-shot static external calibration curve on PRIMARY Equal-Logit (M1+M5 unified zero-shot fallback)
     rng = np.random.default_rng(42)
     ta_cal = cal_df[~cal_df["source_dataset"].isin(tier_b_ds)].copy()
     tb_all = clean_df[clean_df["split"].isin(["cal", "test"]) & in_scope_mask & clean_df["source_dataset"].isin(tier_b_ds)].copy()
+    wcp_targets = stats["shift_conformal_adaptation"]["wcp_by_target"]
     low_shot: dict[str, Any] = {}
     for budget_key, n_b in [("0", 0), ("25", 25), ("50", 50), ("100", 100), ("200", 200), ("50pct", -1)]:
+        if n_b == 0:
+            # Exact unified zero-shot fallback matching Table 2a (shift_conformal.evaluate_wcp_on_target)
+            uw_mra = wcp_targets["MRA_MIDAS"]["unweighted_zero_shot"]
+            uw_fst = wcp_targets["FST_IV_VI"]["unweighted_zero_shot"]
+            low_shot["0"] = {
+                "mean_actual_n_cal": 0.0,
+                "cohorts": {
+                    "MRA_MIDAS": {
+                        "sensitivity_mean": float(uw_mra["sensitivity"]),
+                        "sensitivity_sd": 0.0,
+                        "specificity_mean": float(uw_mra["specificity"]),
+                        "specificity_sd": 0.0,
+                    },
+                    "FST_IV_VI": {
+                        "sensitivity_mean": float(uw_fst["sensitivity"]),
+                        "sensitivity_sd": 0.0,
+                        "specificity_mean": float(uw_fst["specificity"]),
+                        "specificity_sd": 0.0,
+                    },
+                },
+            }
+            continue
         mra_sens, mra_spec, fst_sens, fst_spec, actual_ns = [], [], [], [], []
-        n_draws = 1 if n_b == 0 else 20
         pats = tb_all["patient_uid"].astype(str).unique()
-        for draw in range(n_draws):
-            if n_b == 0:
-                cal_sub = ta_cal
-                ev_sub = tb_all
-                actual_ns.append(0)
-            else:
-                perm = rng.permutation(pats)
-                target_n = len(tb_all) // 2 if n_b == -1 else n_b
-                chosen_p = []
-                cnt = 0
-                pat_counts = tb_all["patient_uid"].astype(str).value_counts().to_dict()
-                for pt in perm:
-                    chosen_p.append(pt)
-                    cnt += pat_counts[pt]
-                    if cnt >= target_n:
-                        break
-                chosen_set = set(chosen_p)
-                ext_c = tb_all[tb_all["patient_uid"].astype(str).isin(chosen_set)]
-                ev_sub = tb_all[~tb_all["patient_uid"].astype(str).isin(chosen_set)]
-                cal_sub = pd.concat([ta_cal, ext_c], ignore_index=True)
-                actual_ns.append(len(ext_c))
-            cm = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=(n_b > 0))
+        for draw in range(20):
+            perm = rng.permutation(pats)
+            target_n = len(tb_all) // 2 if n_b == -1 else n_b
+            chosen_p = []
+            cnt = 0
+            pat_counts = tb_all["patient_uid"].astype(str).value_counts().to_dict()
+            for pt in perm:
+                chosen_p.append(pt)
+                cnt += pat_counts[pt]
+                if cnt >= target_n:
+                    break
+            chosen_set = set(chosen_p)
+            ext_c = tb_all[tb_all["patient_uid"].astype(str).isin(chosen_set)]
+            ev_sub = tb_all[~tb_all["patient_uid"].astype(str).isin(chosen_set)]
+            cal_sub = pd.concat([ta_cal, ext_c], ignore_index=True)
+            actual_ns.append(len(ext_c))
+            cm = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=True)
             cm.fit(
-                cal_sub["p_dz"].to_numpy(float),
+                cal_sub["p_eq"].to_numpy(float),
                 cal_sub["malignancy_binary"].to_numpy(int),
                 [Modality(str(x)) for x in cal_sub["modality"]],
                 [AnatomicalDomain(str(x)) for x in cal_sub["anatomical_domain"]],
@@ -456,7 +520,7 @@ def _recompute_dataset_accounting_and_extras() -> None:
             ev_mods = [Modality(str(x)) for x in ev_sub["modality"]]
             ev_doms = [AnatomicalDomain(str(x)) for x in ev_sub["anatomical_domain"]]
             ev_fsts = _fst_list(ev_sub)
-            ev_ps = ev_sub["p_dz"].to_numpy(float)
+            ev_ps = ev_sub["p_eq"].to_numpy(float)
             ev_disch = np.array([cm.predict(float(ev_ps[i]), ev_mods[i], ev_doms[i], ev_fsts[i]).prediction_set == ["benign"] for i in range(len(ev_sub))])
             for msk, s_arr, sp_arr in [
                 (ev_sub["source_dataset"].to_numpy() == "mra_midas", mra_sens, mra_spec),
@@ -488,7 +552,7 @@ def _recompute_dataset_accounting_and_extras() -> None:
     stats["tier_b_conformal_transfer_and_adaptation"]["low_shot_adaptation_curve"] = low_shot
 
     STATS_PATH.write_text(json.dumps(stats, indent=2), encoding="utf-8")
-    print("Saved refreshed dataset_accounting, conformal_pareto_equal_logit.csv, ak_harmonization_sensitivity, low_shot_adaptation_curve, and equal_logit_diagnostics!")
+    print("Saved refreshed dataset_accounting, clean_eval, ablation_missing_metadata, conformal_pareto_equal_logit.csv, ak_harmonization_sensitivity, low_shot_adaptation_curve, and equal_logit_diagnostics!")
 
 
 def main() -> int:
@@ -496,12 +560,13 @@ def main() -> int:
     _sync_parquets(gt_map)
 
     py = sys.executable
+    # Run compute_v2_option_a_stats FIRST so predictions_equal_logit_m749.parquet exists for Pillar 3!
     for mod in [
+        "scripts.compute_v2_option_a_stats",
         "scripts.run_ensemble_benchmark",
         "scripts.run_shift_adaptation",
         "scripts.evaluate_vlm500",
         "scripts.archive_draft15_audits",
-        "scripts.compute_v2_option_a_stats",
     ]:
         print(f"\n>>> Running {mod} ...", flush=True)
         subprocess.run([py, "-m", mod], cwd=str(ROOT), check=True)

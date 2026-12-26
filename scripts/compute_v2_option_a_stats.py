@@ -24,7 +24,7 @@ from scipy.special import expit, logit
 from scipy.stats import norm
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, roc_auc_score
-from sklearn.model_selection import GroupKFold
+from sklearn.model_selection import StratifiedGroupKFold
 
 from backend.core.schemas import AnatomicalDomain, FSTStratum, Modality
 from backend.services.conformal_referral import MondrianConformalCalibrator
@@ -209,14 +209,16 @@ def main() -> None:
         }
 
     def _mat_logits(d: pd.DataFrame) -> np.ndarray:
+        """True unscaled raw logits z_b = logit(p_b) * T_ckpt_880[b], eliminating any T_880 leakage."""
         return np.column_stack([
-            logit(np.clip(d["p_dermfm_zero"].to_numpy(float), eps, 1 - eps)),
-            logit(np.clip(d["p_dermlip_panderm"].to_numpy(float), eps, 1 - eps)),
-            logit(np.clip(d["p_dinov2_vitb14"].to_numpy(float), eps, 1 - eps)),
+            logit(np.clip(d["p_dermfm_zero"].to_numpy(float), eps, 1 - eps)) * ckpt_t0["dermfm_zero"],
+            logit(np.clip(d["p_dermlip_panderm"].to_numpy(float), eps, 1 - eps)) * ckpt_t0["dermlip_panderm"],
+            logit(np.clip(d["p_dinov2_vitb14"].to_numpy(float), eps, 1 - eps)) * ckpt_t0["dinov2_vitb14"],
         ])
 
     # Fit Equal-Logit (primary, OOF-selected) and Val Logistic Stack (secondary comparator) on identical 749 val rows
-    eq_val_raw = _mat_logits(val_df).mean(axis=1)
+    X_val_raw = _mat_logits(val_df)
+    eq_val_raw = X_val_raw.mean(axis=1)
     t_eq = float(
         minimize_scalar(
             lambda T: float(
@@ -229,10 +231,70 @@ def main() -> None:
             method="bounded",
         ).x
     )
-    lr = LogisticRegression(C=0.5, max_iter=1000).fit(_mat_logits(val_df), y_val)
+    # 5-fold patient-grouped stratified OOF comparison on true raw logits (749 val rows) + 746 overlap-free sensitivity
+    skf_val = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42)
+    oof_eq = np.zeros(len(val_df), dtype=float)
+    oof_st = np.zeros(len(val_df), dtype=float)
+    for tr_i, va_i in skf_val.split(X_val_raw, y_val, g_val):
+        oof_eq[va_i] = X_val_raw[va_i].mean(axis=1)
+        lr_cv = LogisticRegression(C=0.5, max_iter=1000).fit(X_val_raw[tr_i], y_val[tr_i])
+        oof_st[va_i] = lr_cv.predict_proba(X_val_raw[va_i])[:, 1]
+    lr = LogisticRegression(C=0.5, max_iter=1000).fit(X_val_raw, y_val)
+    val_oof_comparison = {
+        "n_val": int(len(val_df)),
+        "equal_logit_oof_auroc": float(roc_auc_score(y_val, oof_eq)),
+        "val_stack_oof_auroc": float(roc_auc_score(y_val, oof_st)),
+        "val_stack_insample_auroc": float(roc_auc_score(y_val, lr.predict_proba(X_val_raw)[:, 1])),
+    }
+    # 746-row overlap-free validation sensitivity check (excluding 3 MILK10k DermFM-Zero overlap rows in val)
+    val_ov_uids = {"milk10k::IL_6511492", "milk10k::IL_9184351", "milk10k::IL_9554628"}
+    m746 = ~val_df["lesion_uid"].astype(str).isin(val_ov_uids).to_numpy()
+    eq_v746 = eq_val_raw[m746]
+    y_v746 = y_val[m746]
+    g_v746 = g_val[m746]
+    t_eq_746 = float(
+        minimize_scalar(
+            lambda T: float(
+                -np.mean(
+                    y_v746 * np.log(np.clip(expit(eq_v746 / T), 1e-7, 1 - 1e-7))
+                    + (1 - y_v746) * np.log(1 - np.clip(expit(eq_v746 / T), 1e-7, 1 - 1e-7))
+                )
+            ),
+            bounds=(0.1, 5.0),
+            method="bounded",
+        ).x
+    )
+    oof_eq746 = np.zeros(int(m746.sum()), dtype=float)
+    oof_st746 = np.zeros(int(m746.sum()), dtype=float)
+    X_v746 = X_val_raw[m746]
+    for tr_i, va_i in skf_val.split(X_v746, y_v746, g_v746):
+        oof_eq746[va_i] = X_v746[va_i].mean(axis=1)
+        lr_cv746 = LogisticRegression(C=0.5, max_iter=1000).fit(X_v746[tr_i], y_v746[tr_i])
+        oof_st746[va_i] = lr_cv746.predict_proba(X_v746[va_i])[:, 1]
+    val_746_sensitivity = {
+        "n_val_clean": int(m746.sum()),
+        "excluded_val_overlap_uids": sorted(val_ov_uids),
+        "t_eq_746": t_eq_746,
+        "delta_t_eq": float(t_eq_746 - t_eq),
+        "equal_logit_oof_auroc_746": float(roc_auc_score(y_v746, oof_eq746)),
+        "val_stack_oof_auroc_746": float(roc_auc_score(y_v746, oof_st746)),
+    }
+
     for d in (val_df, cal_df, test_df):
         d["p_eq"] = expit(_mat_logits(d).mean(axis=1) / t_eq)
         d["p_stack"] = lr.predict_proba(_mat_logits(d))[:, 1]
+
+    # Export canonical primary Equal-Logit predictions parquet (with DermFM-Zero 512d z_joint for Pillar 3 WCP)
+    full_eq = preds["dermfm_zero"].copy()
+    for bk in ("dermfm_zero", "dermlip_panderm", "dinov2_vitb14"):
+        full_eq = full_eq.merge(
+            preds[bk][["lesion_uid", "p_mal"]].rename(columns={"p_mal": f"p_{bk}"}),
+            on="lesion_uid",
+            how="inner",
+        )
+    full_eq["p_mal"] = expit(_mat_logits(full_eq).mean(axis=1) / t_eq)
+    full_eq = full_eq.drop(columns=["p_dermfm_zero", "p_dermlip_panderm", "p_dinov2_vitb14"])
+    full_eq.to_parquet(ROOT / "data/processed/predictions_equal_logit_m749.parquet", index=False)
 
     # Verify matched-749 calibration across all cohorts for Table 1
     cohorts_mask = {
@@ -375,7 +437,7 @@ def main() -> None:
         ("5pct", 0.05),
         ("10pct", 0.10),
         ("20pct", 0.20),
-        ("test_52.2pct", float(np.mean(y_test))),
+        ("test_50.1pct", float(np.mean(y_test))),
     ]:
         log_shift_cal = float(logit(prev) - logit(cal_prev_749))
         p_adj_cal = expit(logit(p_eq_test) + log_shift_cal)
@@ -411,14 +473,14 @@ def main() -> None:
     pool500["p_stack"] = [st_map[str(u)] for u in pool500["lesion_uid"]]
     pool500["p_fm"] = [fm_map[str(u)] for u in pool500["lesion_uid"]]
 
-    # Exact 5-fold patient-grouped cross-validated split conformal on VLM-500 (same GroupKFold seed/order as compute_vlm500)
+    # Exact 5-fold patient-grouped STRATIFIED split conformal on VLM-500 (matches evaluate_vlm500.py StratifiedGroupKFold)
     def _cv_split_conformal(scores: np.ndarray, y: np.ndarray, groups: np.ndarray, alpha: float = 0.05) -> dict[str, Any]:
-        gkf = GroupKFold(n_splits=5)
+        skf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42)
         fn = tn = abst = 0
         nm = int((y == 1).sum())
         nb = int((y == 0).sum())
         nt = len(y)
-        for tr, va in gkf.split(scores, y, groups):
+        for tr, va in skf.split(scores, y, groups):
             q1 = _vovk_q(1.0 - scores[tr][y[tr] == 1], alpha)
             q0 = _vovk_q(scores[tr][y[tr] == 0], 0.15)
             for sc_v, y_v in zip(scores[va], y[va]):
@@ -544,6 +606,8 @@ def main() -> None:
     out_payload = {
         "matched_749_val_temperature": matched_val_temp,
         "equal_logit_t_749": t_eq,
+        "val_oof_comparison": val_oof_comparison,
+        "val_746_overlap_sensitivity": val_746_sensitivity,
         "table1_matched_749": table1_matched,
         "equal_logit_vs_dermfm_delong_raw_p": eq_vs_fm_raw_p,
         "equal_logit_vs_dermfm_holm_p": eq_vs_fm_holm,
@@ -564,8 +628,8 @@ def main() -> None:
     print("\nEqual-Logit Stratified Melanoma (base -> floor):")
     for slbl, sd in table1_matched["equal_logit_primary"]["stratified_melanoma"].items():
         print(f"  {slbl:15s} (n={sd['n']:3d}): {sd['baseline_detected']}/{sd['n']} ({100*sd['baseline_sensitivity']:.2f}%) -> {sd['floor_detected']}/{sd['n']} ({100*sd['floor_sensitivity']:.2f}%)")
-    print("\nEqual-Logit DCA (2%, 5%, 10%, 20%, 52.2% at pt=0.05/0.10/0.20):")
-    for plbl in ("2pct", "5pct", "10pct", "20pct", "test_52.2pct"):
+    print("\nEqual-Logit DCA (2%, 5%, 10%, 20%, 50.1% at pt=0.05/0.10/0.20):")
+    for plbl in ("2pct", "5pct", "10pct", "20pct", "test_50.1pct"):
         r05 = dca_eq["overall_by_prev"][plbl]["pt_05"]
         r10 = dca_eq["overall_by_prev"][plbl]["pt_10"]
         r20 = dca_eq["overall_by_prev"][plbl]["pt_20"]

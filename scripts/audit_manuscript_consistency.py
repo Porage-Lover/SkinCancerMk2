@@ -89,6 +89,7 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
     eq_diag = oa["equal_logit_diagnostics"]
     ak_s = oa["ak_harmonization_sensitivity"]
     checks.extend([
+            ("eq_ov_brier", f"{eq['cohorts']['OVERALL']['calibration']['brier']:.4f}"),
         ("eq_mel_base_sens", f"{100*eq_mel['all_melanoma']['baseline_sensitivity']:.2f}%"),
         ("eq_mel_floor_sens", f"{100*eq_mel['all_melanoma']['floor_sensitivity']:.2f}%"),
         ("eq_mel_clin_floor", f"{100*eq_mel['clinical_only']['floor_sensitivity']:.2f}%"),
@@ -282,9 +283,9 @@ def main() -> int:
             pdf_txt = "\n".join((p.extract_text() or "") for p in reader.pages)
             pdf_txt_norm = pdf_txt.replace("\u2212", "-").replace("–", "-")
             for tok in [
-                "0.8674", "-1.059", "79.19%", "95.38%", "19.62%", "96.22", "97.28",
-                "98.29", "0.0379", "0.0804", "0.8456", "0.7330", "0.6224", "0.0266",
-                "0.0008", "0.5127", "0.5567", "0.9391", "0.0284", "0.8668", "0.7319",
+                "0.8671", "-1.047", "0.1600", "79.19%", "93.64%", "20.43%", "95.91", "97.50",
+                "97.86", "0.0379", "0.0804", "0.8446", "0.7315", "0.6224", "0.0285",
+                "0.0010", "0.5127", "0.5567", "0.9382", "0.0284", "0.8636", "0.7302",
                 "99.9966%", "10,160", "8,051", "Extended Data Table 1",
             ]:
                 if tok not in pdf_txt_norm:

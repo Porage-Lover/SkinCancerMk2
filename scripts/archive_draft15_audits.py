@@ -70,7 +70,8 @@ def main() -> None:
         bk: pd.read_parquet(ROOT / f"data/processed/predictions_{bk}.parquet")
         for bk in ("dermfm_zero", "dermlip_panderm", "dinov2_vitb14")
     }
-    p0 = preds["dermfm_zero"].copy()
+    eq_path = ROOT / "data/processed/predictions_equal_logit_m749.parquet"
+    p0 = pd.read_parquet(eq_path) if eq_path.exists() else preds["dermfm_zero"].copy()
     in_scope = p0[(p0["biopsy_proven"] == True) & (p0["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")].copy()
     tier_a_ds = ["milk10k", "bald", "derm7pt", "pad_ufes_20"]
     tier_b_ds = ["mra_midas", "ddi", "ddi2"]

@@ -359,10 +359,11 @@ def _map_dx_to_11class(raw_dx: object) -> Optional[DX11Class]:
         return DX11Class(s)
     except ValueError:
         pass
+    s = s.replace("-", " ").replace("_", " ")
     tokens = set(re.findall(r"[a-z0-9]+", s))
     if "melanoma" in s or "mel" in tokens:
         return DX11Class.MEL
-    if "basal cell" in s or "basal-cell" in s or "bcc" in tokens:
+    if "basal cell" in s or "bcc" in tokens:
         return DX11Class.BCC
     if (
         "squamous" in s
