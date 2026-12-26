@@ -177,9 +177,56 @@ def main() -> int:
         f"WCP_abst={100*tier_a_wcp['wcp_label_free']['abstention_rate']:.2f}%",
         flush=True,
     )
-    # Only within-modality (paired->paired) internal gate checks are valid; modality-mismatched
-    # MILK10k (paired) -> PAD-UFES-20 (clinical) / BALD (dermoscopic) have n_cal=0 and are excluded.
-    tier_a_shifted_gate_checks: dict[str, Any] = {"derm7pt": tier_a_wcp}
+    # Multi-modality Tier-A (n=1,099) p_inf gate controls (same source structure as Tier B)
+    tier_a_test = bp[
+        (~bp["source_dataset"].str.lower().isin(TIER_B_LODO_DATASETS)) & (bp["split"] == "test")
+    ].reset_index(drop=True)
+    tier_a_full_iid_ctrl = evaluate_wcp_on_target(
+        tier_a_cal, tier_a_test, alpha_fn=0.05, alpha_fp=0.15, n_splits=5, seed=42
+    )
+    tier_a_cal_no_d7 = tier_a_cal[tier_a_cal["source_dataset"].str.lower() != "derm7pt"].reset_index(drop=True)
+    tier_a_no_d7_to_d7 = evaluate_wcp_on_target(
+        tier_a_cal_no_d7, derm7_eval, alpha_fn=0.05, alpha_fp=0.15, n_splits=5, seed=42
+    )
+    tier_a_cal_no_milk = tier_a_cal[tier_a_cal["source_dataset"].str.lower() != "milk10k"].reset_index(drop=True)
+    milk_eval_all = bp[
+        (bp["source_dataset"].str.lower() == "milk10k") & (bp["split"].isin(["cal", "test"]))
+    ].reset_index(drop=True)
+    tier_a_no_milk_to_milk = evaluate_wcp_on_target(
+        tier_a_cal_no_milk, milk_eval_all, alpha_fn=0.05, alpha_fp=0.15, n_splits=5, seed=42
+    )
+    print(
+        f"  [Multi-Mod Tier-A] cal({len(tier_a_cal)})->test({len(tier_a_test)}): "
+        f"dom_AUC={tier_a_full_iid_ctrl['domain_clf_auroc']:.3f} "
+        f"ESS={tier_a_full_iid_ctrl['ess_source_all']:.1f} ({100*tier_a_full_iid_ctrl['ess_ratio_all']:.1f}%) "
+        f"med_p_inf={tier_a_full_iid_ctrl['median_p_inf']:.4f} "
+        f"WCP_sens={100*tier_a_full_iid_ctrl['wcp_label_free']['sensitivity']:.2f}% "
+        f"spec={100*tier_a_full_iid_ctrl['wcp_label_free']['specificity']:.2f}% "
+        f"abst={100*tier_a_full_iid_ctrl['wcp_label_free']['abstention_rate']:.2f}%",
+        flush=True,
+    )
+    print(
+        f"  [Multi-Mod Tier-A] cal\\Derm7pt({len(tier_a_cal_no_d7)})->Derm7pt({len(derm7_eval)}): "
+        f"dom_AUC={tier_a_no_d7_to_d7['domain_clf_auroc']:.3f} "
+        f"ESS={tier_a_no_d7_to_d7['ess_source_all']:.1f} ({100*tier_a_no_d7_to_d7['ess_ratio_all']:.1f}%) "
+        f"med_p_inf={tier_a_no_d7_to_d7['median_p_inf']:.4f} "
+        f"WCP_abst={100*tier_a_no_d7_to_d7['wcp_label_free']['abstention_rate']:.2f}%",
+        flush=True,
+    )
+    print(
+        f"  [Multi-Mod Tier-A] cal\\MILK10k({len(tier_a_cal_no_milk)})->MILK10k({len(milk_eval_all)}): "
+        f"dom_AUC={tier_a_no_milk_to_milk['domain_clf_auroc']:.3f} "
+        f"ESS={tier_a_no_milk_to_milk['ess_source_all']:.1f} ({100*tier_a_no_milk_to_milk['ess_ratio_all']:.1f}%) "
+        f"med_p_inf={tier_a_no_milk_to_milk['median_p_inf']:.4f} "
+        f"WCP_abst={100*tier_a_no_milk_to_milk['wcp_label_free']['abstention_rate']:.2f}%",
+        flush=True,
+    )
+    tier_a_shifted_gate_checks: dict[str, Any] = {
+        "derm7pt": tier_a_wcp,
+        "multimod_tier_a_cal_to_test": tier_a_full_iid_ctrl,
+        "multimod_tier_a_minus_derm7pt_to_derm7pt": tier_a_no_d7_to_d7,
+        "multimod_tier_a_minus_milk10k_to_milk10k": tier_a_no_milk_to_milk,
+    }
     tier_a_val: dict[str, Any] = {
         "source_cohort": "milk10k_cal",
         "n_source": int(len(milk_cal)),
@@ -296,8 +343,14 @@ def main() -> int:
             "aipw_sqrt_bank_a005": run_dr_aci_simulation(
                 tier_a_cal, tdf, alpha0=0.05, gamma=0.01, audit_rate=0.10, delay=10,
                 n_perms=20, seed=42, variance_scale_step=True, use_online_target_bank=True,
+                require_non_degenerate_bank=True,
             ),
             "aipw_sqrt_a001_nobank": eg_dr_results[name]["dr_aci_no_bank_10pct"],
+            "full_dr_bank_unguarded_a001": run_dr_aci_simulation(
+                tier_a_cal, tdf, alpha0=0.01, gamma=0.01, audit_rate=0.10, delay=10,
+                n_perms=20, seed=42, variance_scale_step=True, use_online_target_bank=True,
+                require_non_degenerate_bank=False,
+            ),
             "full_dr_bank_a001": eg_dr_results[name]["dr_aci_bank_standalone"]["audit_10pct"],
         }
         comp_ablation[name] = ab
@@ -334,6 +387,7 @@ def main() -> int:
             "gamma": 0.01,
             "variance_scale_step": True,
             "use_online_target_bank": True,
+            "require_non_degenerate_bank": True,
             "min_target_mal_for_bank": 20,
             "delay": 10,
             "n_perms": 20,

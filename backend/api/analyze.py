@@ -129,30 +129,12 @@ def analyze_lesion(request: AnalyzeRequest) -> AnalyzeResponse:
             img_emb=primary_emb,
             precomputed_mask=precomputed_mask,
             include_overlay=True,
+            anatomical_domain=domain,
         )
 
-        # 2. QC Short-Circuit if ROI is degenerate or severely blurred
-        if qc_result.status == QCStatus.RETAKE_REQUIRED:
-            short_checklist = (
-                ChecklistUsed.NONE_CLINICAL_ONLY
-                if modality == Modality.CLINICAL
-                else (ChecklistUsed.BRAAFF if domain == AnatomicalDomain.ACRAL_GLABROUS else ChecklistUsed.DERM7PT)
-            )
-            return AnalyzeResponse(
-                backbone_id=request.backbone_id,
-                modality=modality,
-                anatomical_site=meta.anatomical_site,
-                anatomical_domain=domain,
-                fst_stratum=fst_stratum,
-                p_mal=None,
-                predicted_11class=None,
-                class_11_probs=None,
-                qc=qc_result,
-                concepts=ConceptChecklistResult(checklist_used=short_checklist, concepts=[]),
-                conformal=None,
-                retrieval=_empty_retrieval(),
-                triage_action=TriageAction.RETAKE_REQUIRED,
-            )
+        # 2. Non-blocking acquisition feedback: QC flags (RETAKE_REQUIRED / SHORTCUT_ARTIFACT_WARNING)
+        #    are surfaced to clinicians in `qc` without short-circuiting downstream cancer triage,
+        #    preventing silent suppression of low-contrast or close-up malignancies.
 
         # 3. 6-token DualViewFusionNet forward pass (strictly excludes FST)
         mod_mask = torch.tensor(

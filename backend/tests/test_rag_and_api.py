@@ -226,7 +226,8 @@ def test_analyze_and_scribe_api_endpoints_end_to_end():
     assert data_oos.triage_action == TriageAction.OUT_OF_SCOPE_SPECIALIST_REFERRAL
     assert data_oos.concepts.checklist_used == ChecklistUsed.NONE_OUT_OF_SCOPE
 
-    # 2. Completely flat/blurry blank image short-circuits to RETAKE_REQUIRED
+    # 2. Completely flat/blurry blank image flags QC RETAKE_REQUIRED as non-blocking feedback
+    #    while still returning calibrated probability and conformal triage (never suppressing cancers)
     blank_arr = np.full((128, 128, 3), 120, dtype=np.uint8)
     resp_blur = client.post(
         "/api/analyze",
@@ -239,7 +240,9 @@ def test_analyze_and_scribe_api_endpoints_end_to_end():
     assert resp_blur.status_code == 200
     data_blur = AnalyzeResponse.model_validate(resp_blur.json())
     assert data_blur.qc.status == QCStatus.RETAKE_REQUIRED
-    assert data_blur.triage_action == TriageAction.RETAKE_REQUIRED
+    assert data_blur.p_mal is not None
+    assert data_blur.conformal is not None
+    assert data_blur.triage_action != TriageAction.RETAKE_REQUIRED
 
     # 3. Clinical-only textured lesion returns modality=clinical and NONE_CLINICAL_ONLY
     resp_clin = client.post(
@@ -284,16 +287,33 @@ def test_analyze_and_scribe_api_endpoints_end_to_end():
 def test_rag_category_routing_plan_separates_cancers_and_benign_surveillance():
     from backend.services.rag_scribe import GUIDELINE_SOURCE_FAMILIES, GuidelineRetriever
 
-    # 1. BCC -> only BCC PDFs
-    a_bcc = _sample_analysis().model_copy(update={"predicted_11class": DX11Class.BCC})
+    # 1. BCC -> only BCC PDFs (when BCC is top guideline family)
+    a_bcc = _sample_analysis().model_copy(
+        update={
+            "predicted_11class": DX11Class.BCC,
+            "class_11_probs": {DX11Class.BCC: 0.65, DX11Class.NV: 0.35},
+        }
+    )
     route_bcc, _, allowed_bcc = GuidelineRetriever.build_routing_plan(a_bcc)
     assert route_bcc == "cancer_bcc"
     assert allowed_bcc == GUIDELINE_SOURCE_FAMILIES["bcc"]
+
+    # 1b. Split squamous-spectrum probabilities (sccka + akiec > bcc) route to squamous family
+    a_scc = _sample_analysis().model_copy(
+        update={
+            "predicted_11class": DX11Class.BCC,
+            "class_11_probs": {DX11Class.BCC: 0.30, DX11Class.SCCKA: 0.28, DX11Class.AKIEC: 0.19, DX11Class.NV: 0.23},
+        }
+    )
+    route_scc, _, allowed_scc = GuidelineRetriever.build_routing_plan(a_scc)
+    assert route_scc == "cancer_sccka"
+    assert allowed_scc == GUIDELINE_SOURCE_FAMILIES["sccka"]
 
     # 2. LOW_RISK_MONITOR benign nevus -> benign surveillance in aad-melanoma.pdf (not excision staging)
     a_nv = _sample_analysis().model_copy(
         update={
             "predicted_11class": DX11Class.NV,
+            "class_11_probs": {DX11Class.NV: 0.85, DX11Class.MEL: 0.15},
             "triage_action": TriageAction.LOW_RISK_MONITOR,
         }
     )
@@ -304,8 +324,13 @@ def test_rag_category_routing_plan_separates_cancers_and_benign_surveillance():
 
 
 def test_benign_surveillance_invasive_filter_excludes_surgical_terms():
-    from backend.services.rag_scribe import BENIGN_SURVEILLANCE_EXCERPT, INVASIVE_SURGICAL_RE
+    from backend.services.rag_scribe import (
+        BENIGN_SURVEILLANCE_EXCERPT,
+        DIAGNOSTIC_EVALUATION_EXCERPT,
+        INVASIVE_SURGICAL_RE,
+    )
 
     assert INVASIVE_SURGICAL_RE.search("Wide local excision with 1 cm margins and SLNB staging is advised.")
     assert INVASIVE_SURGICAL_RE.search("Consider Mohs micrographic surgery or adjuvant radiotherapy.")
     assert not INVASIVE_SURGICAL_RE.search(BENIGN_SURVEILLANCE_EXCERPT)
+    assert not INVASIVE_SURGICAL_RE.search(DIAGNOSTIC_EVALUATION_EXCERPT)

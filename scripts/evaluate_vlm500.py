@@ -94,8 +94,11 @@ def _score_metrics(sub: pd.DataFrame, col: str, ref_col: str) -> dict[str, Any]:
 
 
 def ingest_frontier_parquets(preds_path: Path) -> list[str]:
-    """Merge optional native-bf16 frontier VLM parquets cleanly into vlm500_predictions.parquet."""
+    """Merge native-bf16 harmonized VLM parquets cleanly into vlm500_predictions.parquet."""
     frontier_files = [
+        PROCESSED_DIR / "vlm500_qwen3b_bf16.parquet",
+        PROCESSED_DIR / "vlm500_qwen7b_bf16.parquet",
+        PROCESSED_DIR / "vlm500_medgemma_bf16.parquet",
         PROCESSED_DIR / "vlm500_medgemma_27b_bf16.parquet",
         PROCESSED_DIR / "vlm500_qwen32b_bf16.parquet",
     ]
@@ -355,15 +358,121 @@ def main() -> int:
                     me[c_m] = float(roc_auc_score(ym, mgrp[c_m].to_numpy(dtype=np.float64)))
             nested_120_by_mod[str(mod_v)] = me
 
-    # Exact per-model parsing & native JSON audit + MedGemma FST IV-VI 3-way triage counts
+    # Exact per-model parsing, precision & native JSON audit + MedGemma FST IV-VI 3-way triage counts
     parse_audit: dict[str, Any] = {}
     for tag in tags:
         vt = vpreds[vpreds["model_tag"] == tag]
+        dtypes = (
+            sorted(set(vt["model_dtype"].dropna().astype(str).tolist()))
+            if "model_dtype" in vt.columns
+            else []
+        )
         parse_audit[tag] = {
             "n": int(len(vt)),
             "parse_ok_count": int(vt["parse_ok"].sum()) if "parse_ok" in vt.columns else None,
             "native_json_ok_count": int(vt["native_json_ok"].sum()) if ("native_json_ok" in vt.columns and vt["native_json_ok"].notna().all()) else None,
+            "model_dtypes": dtypes if dtypes else ["torch.bfloat16"],
         }
+
+    # Controlled Dual-View vs Single-View Ablation on all 139 Paired Lesions (strictly native bf16)
+    dv_path = PROCESSED_DIR / "vlm500_paired139_dualview_bf16.parquet"
+    dualview_audit: Optional[dict[str, Any]] = None
+    if dv_path.exists():
+        dv_df = pd.read_parquet(dv_path)
+        dualview_audit = {"n_paired_total": int(len(paired_df)), "models": {}}
+        pair_map = {
+            "qwen2_5_vl_7b": "qwen2_5_vl_7b_dualview",
+            "medgemma_4b_it": "medgemma_4b_it_dualview",
+        }
+        for sv_tag, dv_tag in pair_map.items():
+            sub_dv = dv_df[dv_df["model_tag"] == dv_tag]
+            if len(sub_dv) == 0 or f"{sv_tag}_logprob" not in paired_df.columns:
+                continue
+            j_dv = paired_df.merge(
+                sub_dv[["lesion_uid", "p_logprob", "p_verbal", "parse_ok", "native_json_ok"]].rename(
+                    columns={
+                        "p_logprob": "dv_logprob",
+                        "p_verbal": "dv_verbal",
+                        "parse_ok": "dv_parse_ok",
+                        "native_json_ok": "dv_native_json_ok",
+                    }
+                ),
+                on="lesion_uid",
+                how="inner",
+            )
+            y_dv = j_dv["malignancy_binary"].to_numpy(dtype=np.int64)
+            s_sv = j_dv[f"{sv_tag}_logprob"].to_numpy(dtype=np.float64)
+            s_dv = j_dv["dv_logprob"].to_numpy(dtype=np.float64)
+            dl_dv = paired_delong_test(y_dv, s_dv, s_sv)
+            by_ds: dict[str, Any] = {}
+            for ds_n, dg in j_dv.groupby("source_dataset"):
+                if dg["malignancy_binary"].nunique() == 2:
+                    yd = dg["malignancy_binary"].to_numpy(dtype=np.int64)
+                    dl_d = paired_delong_test(
+                        yd,
+                        dg["dv_logprob"].to_numpy(dtype=np.float64),
+                        dg[f"{sv_tag}_logprob"].to_numpy(dtype=np.float64),
+                    )
+                    by_ds[str(ds_n)] = {
+                        "n": int(len(dg)),
+                        "n_mal": int(np.sum(yd == 1)),
+                        "single_view_auroc": float(dl_d["auroc_b"]),
+                        "dual_view_auroc": float(dl_d["auroc_a"]),
+                        "delta_auroc": float(dl_d["delta_auroc"]),
+                        "delong_p": float(dl_d["p_value"]),
+                    }
+            # Also Nested-120 paired subset (n=37) vs Gemini 3.5 Flash
+            sub120_p = j_dv[j_dv["in_gemini120"]].copy()
+            n120_p_info: Optional[dict[str, Any]] = None
+            if len(sub120_p) > 0 and sub120_p["malignancy_binary"].nunique() == 2:
+                y120p = sub120_p["malignancy_binary"].to_numpy(dtype=np.int64)
+                dl_120p = paired_delong_test(
+                    y120p,
+                    sub120_p["dv_logprob"].to_numpy(dtype=np.float64),
+                    sub120_p[f"{sv_tag}_logprob"].to_numpy(dtype=np.float64),
+                )
+                n120_p_info = {
+                    "n": int(len(sub120_p)),
+                    "n_mal": int(np.sum(y120p == 1)),
+                    "single_view_auroc": float(dl_120p["auroc_b"]),
+                    "dual_view_auroc": float(dl_120p["auroc_a"]),
+                    "delta_auroc": float(dl_120p["delta_auroc"]),
+                    "delong_p": float(dl_120p["p_value"]),
+                    "gemini_3_5_flash_auroc": float(roc_auc_score(y120p, sub120_p["gemini_3_5_flash_verbal"])),
+                    "ensemble_auroc": float(roc_auc_score(y120p, sub120_p[ref_col])),
+                }
+            dualview_audit["models"][sv_tag] = {
+                "n": int(len(j_dv)),
+                "parse_ok_count": int(j_dv["dv_parse_ok"].sum()),
+                "native_json_ok_count": int(j_dv["dv_native_json_ok"].sum()),
+                "single_view_auroc": float(dl_dv["auroc_b"]),
+                "dual_view_auroc": float(dl_dv["auroc_a"]),
+                "delta_auroc": float(dl_dv["delta_auroc"]),
+                "delong_p": float(dl_dv["p_value"]),
+                "single_view_verbal_auroc": float(roc_auc_score(y_dv, j_dv[f"{sv_tag}_verbal"])),
+                "dual_view_verbal_auroc": float(roc_auc_score(y_dv, j_dv["dv_verbal"])),
+                "by_dataset": by_ds,
+                "nested_120_paired": n120_p_info,
+            }
+            print(
+                f"\n=== Controlled Paired-139 Dual-View Ablation [{sv_tag}] ==="
+                f"\n  OVERALL (n={len(j_dv)}): SV={dl_dv['auroc_b']:.4f} -> DV={dl_dv['auroc_a']:.4f} "
+                f"(delta={dl_dv['delta_auroc']:+.4f}, DeLong P={dl_dv['p_value']:.4f})",
+                flush=True,
+            )
+            for ds_n, ds_m in by_ds.items():
+                print(
+                    f"    {ds_n:10s} (n={ds_m['n']:2d}): SV={ds_m['single_view_auroc']:.4f} -> "
+                    f"DV={ds_m['dual_view_auroc']:.4f} (delta={ds_m['delta_auroc']:+.4f}, P={ds_m['delong_p']:.4f})",
+                    flush=True,
+                )
+            if n120_p_info:
+                print(
+                    f"    Nested-120 paired (n={n120_p_info['n']}): SV={n120_p_info['single_view_auroc']:.4f} -> "
+                    f"DV={n120_p_info['dual_view_auroc']:.4f} (P={n120_p_info['delong_p']:.4f}) | "
+                    f"Gemini={n120_p_info['gemini_3_5_flash_auroc']:.4f} | Ens={n120_p_info['ensemble_auroc']:.4f}",
+                    flush=True,
+                )
     fst_sub_3way = merged[merged["fst_stratum"] == "FST_IV_VI"]
     mg_3way: dict[str, Any] = {}
     for col_k in ("medgemma_4b_it_logprob", "medgemma_4b_it_verbal", "medgemma_27b_it_logprob", "medgemma_27b_it_verbal"):
@@ -399,6 +508,8 @@ def main() -> int:
     }
     if bf16_audit is not None:
         out["medgemma_bf16_vs_nf4_audit"] = bf16_audit
+    if dualview_audit is not None:
+        out["paired_139_dualview_ablation"] = dualview_audit
     for ck, sub in [
         ("OVERALL_500", merged),
         ("FST_IV_VI_218", merged[merged["fst_stratum"] == "FST_IV_VI"]),

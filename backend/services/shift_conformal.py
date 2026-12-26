@@ -592,6 +592,7 @@ def run_dr_aci_simulation(
     clip_upper: float = 1.0,
     variance_scale_step: bool = True,
     use_online_target_bank: bool = True,
+    require_non_degenerate_bank: bool = True,
     min_target_mal_for_bank: int = 20,
     rolling_window: int = 50,
     n_traj_points: int = 12,
@@ -714,7 +715,20 @@ def run_dr_aci_simulation(
 
             y_val = int(tgt_y[row_i])
             p_val = float(tgt_p[row_i])
-            if use_online_target_bank and len(bank_scores) >= min_target_mal_for_bank:
+            bank_has_count = use_online_target_bank and len(bank_scores) >= min_target_mal_for_bank
+            if require_non_degenerate_bank:
+                # Zero-parameter Vovk / Tibshirani non-degeneracy guard:
+                # weighted quantile avoids guaranteed q_1=1.0 clamping iff p_inf = 1/(sum(w)+1) <= alpha_t
+                # <=> sum(w) >= (1 - alpha_t) / alpha_t.
+                bank_ready = (
+                    bank_has_count
+                    and (alpha_t > 0.0)
+                    and (float(sum(bank_weights)) >= (1.0 - alpha_t) / alpha_t)
+                )
+            else:
+                bank_ready = bank_has_count
+
+            if bank_ready:
                 bank_steps += 1
                 if alpha_t <= 0.0:
                     q1 = 1.0
@@ -812,6 +826,7 @@ def run_dr_aci_simulation(
         "gamma_eff": float(gamma_eff),
         "variance_scale_step": bool(variance_scale_step),
         "use_online_target_bank": bool(use_online_target_bank),
+        "require_non_degenerate_bank": bool(require_non_degenerate_bank),
         "min_target_mal_for_bank": int(min_target_mal_for_bank),
         "audit_rate": float(audit_rate),
         "clip_lower": float(clip_lower),
@@ -955,6 +970,7 @@ def run_ess_gated_shift_controller(
         clip_upper=1.0,
         variance_scale_step=True,
         use_online_target_bank=True,
+        require_non_degenerate_bank=True,
         min_target_mal_for_bank=20,
     )
     return {

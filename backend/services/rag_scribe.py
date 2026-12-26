@@ -182,6 +182,11 @@ BENIGN_SURVEILLANCE_EXCERPT = (
     "evolving symptoms (bleeding, itching, or crusting), and return promptly for repeat dermatologic evaluation "
     "if clinically concerning changes occur."
 )
+DIAGNOSTIC_EVALUATION_EXCERPT = (
+    "Diagnostic evaluation guidance for indeterminate or clinically suspicious non-classified cutaneous lesions: "
+    "perform comprehensive dermoscopic and clinical dermatology assessment, and obtain a diagnostic skin biopsy "
+    "with clinicopathologic correlation prior to planning any definitive oncologic therapy."
+)
 
 
 class GuidelineRetriever:
@@ -218,12 +223,39 @@ class GuidelineRetriever:
 
     @staticmethod
     def build_routing_plan(analysis: AnalyzeResponse) -> tuple[str, str, Optional[frozenset[str]]]:
-        """Return (route_label, query_text, allowed_source_pdfs) for deterministic category routing."""
+        """Return (route_label, query_text, allowed_source_pdfs) for deterministic category routing.
+
+        Uses summed guideline-family probability when `class_11_probs` is available so the
+        keratinocyte squamous-spectrum family (`sccka + akiec`, sharing AAD/NCCN squamous guidelines)
+        is not fragmented against single-class `bcc` or `mel` predictions.
+        """
         dx = analysis.predicted_11class.value if analysis.predicted_11class else "pigmented lesion"
         site = analysis.anatomical_site.value
         action = analysis.triage_action.value
 
-        if action == "LOW_RISK_MONITOR" and dx not in GUIDELINE_SOURCE_FAMILIES:
+        # Aggregate fine-grained 11-class probabilities into guideline families
+        routed_cancer_family: Optional[str] = None
+        if analysis.class_11_probs:
+            probs = {
+                (k.value if hasattr(k, "value") else str(k)): float(v)
+                for k, v in analysis.class_11_probs.items()
+            }
+            fam_probs = {
+                "mel": probs.get("mel", 0.0),
+                "bcc": probs.get("bcc", 0.0),
+                "sccka": probs.get("sccka", 0.0) + probs.get("akiec", 0.0),
+            }
+            benign_max = max(
+                (v for k, v in probs.items() if k not in GUIDELINE_SOURCE_FAMILIES),
+                default=0.0,
+            )
+            best_fam, best_fam_p = max(fam_probs.items(), key=lambda kv: kv[1])
+            if best_fam_p > 0.0 and best_fam_p >= benign_max:
+                routed_cancer_family = best_fam
+        elif dx in GUIDELINE_SOURCE_FAMILIES:
+            routed_cancer_family = "sccka" if dx in ("sccka", "akiec") else dx
+
+        if action == "LOW_RISK_MONITOR" and routed_cancer_family is None:
             return (
                 "benign_surveillance",
                 (
@@ -232,15 +264,16 @@ class GuidelineRetriever:
                 ),
                 _SURVEILLANCE_ALLOWED_PDFS,
             )
-        if dx in GUIDELINE_SOURCE_FAMILIES:
+        if routed_cancer_family is not None:
+            q_tag = "squamous cell carcinoma actinic keratosis" if routed_cancer_family == "sccka" else routed_cancer_family
             return (
-                f"cancer_{dx}",
-                f"{dx} {site} {action} biopsy excision margin guideline management",
-                GUIDELINE_SOURCE_FAMILIES[dx],
+                f"cancer_{routed_cancer_family}",
+                f"{q_tag} {site} {action} biopsy excision margin guideline management",
+                GUIDELINE_SOURCE_FAMILIES[routed_cancer_family],
             )
         return (
             "diagnostic_evaluation",
-            f"suspicious {dx} {site} {action} diagnostic biopsy pigmented lesion evaluation",
+            f"suspicious {dx} {site} {action} clinical evaluation dermoscopy diagnostic biopsy",
             _DIAGNOSTIC_ALLOWED_PDFS,
         )
 
@@ -255,7 +288,11 @@ class GuidelineRetriever:
                 return []
             if use_category_routing:
                 route_label, query, allowed_pdfs = self.build_routing_plan(analysis)
-                fetch_k = 48 if route_label == "benign_surveillance" else max(24, top_k * 6)
+                fetch_k = (
+                    48
+                    if route_label in ("benign_surveillance", "diagnostic_evaluation")
+                    else max(24, top_k * 6)
+                )
             else:
                 route_label = "unfiltered"
                 dx = analysis.predicted_11class.value if analysis.predicted_11class else "pigmented lesion"
@@ -281,18 +318,28 @@ class GuidelineRetriever:
                     filtered = [d for d in docs]
                 docs = filtered
 
-            # For low-risk benign surveillance, deterministically exclude invasive cancer-excision prose
-            if route_label == "benign_surveillance":
+            # For benign surveillance and non-3-class diagnostic evaluation, deterministically exclude
+            # invasive cancer-excision / staging prose (wide local excision, SLNB, Mohs, radiotherapy).
+            if route_label in ("benign_surveillance", "diagnostic_evaluation"):
                 non_invasive = [d for d in docs if not INVASIVE_SURGICAL_RE.search(str(d.page_content))]
                 if non_invasive:
                     docs = non_invasive
-                else:
+                elif route_label == "benign_surveillance":
                     return [
                         RetrievedChunk(
                             chunk_id="benign_surveillance_protocol_v1",
                             source_document="aad-melanoma.pdf",
                             page_label="surveillance",
                             text=BENIGN_SURVEILLANCE_EXCERPT,
+                        )
+                    ]
+                else:
+                    return [
+                        RetrievedChunk(
+                            chunk_id="diagnostic_evaluation_protocol_v1",
+                            source_document="aad-melanoma.pdf",
+                            page_label="diagnostic_evaluation",
+                            text=DIAGNOSTIC_EVALUATION_EXCERPT,
                         )
                     ]
 

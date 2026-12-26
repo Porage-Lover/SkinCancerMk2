@@ -28,21 +28,41 @@ LOGPROB_PROMPT_TEMPLATE = (
 )
 
 
+def _resolve_image_col(row: Any, col: str, project_root: Path) -> Optional[Path]:
+    val = getattr(row, col, None)
+    if val is not None and not (isinstance(val, float) and np.isnan(val)) and str(val).strip():
+        p = Path(str(val).strip())
+        for candidate in (
+            p,
+            project_root / str(val).strip(),
+            project_root / "vlm500_imgs" / p.name,
+            Path("/content/vlm500_imgs") / p.name,
+            project_root / "vlm500_paired_clin_139" / p.name,
+            Path("/content/vlm500_paired_clin_139") / p.name,
+        ):
+            if candidate.exists():
+                return candidate
+    return None
+
+
 def _resolve_primary_image(row: Any, project_root: Path) -> Path:
     # Matches primary image selection: dermoscopic if present, else clinical
     for col in ("derm_image_path", "clin_image_path"):
-        val = getattr(row, col, None)
-        if val is not None and not (isinstance(val, float) and np.isnan(val)) and str(val).strip():
-            p = Path(str(val).strip())
-            for candidate in (
-                p,
-                project_root / str(val).strip(),
-                project_root / "vlm500_imgs" / p.name,
-                Path("/content/vlm500_imgs") / p.name,
-            ):
-                if candidate.exists():
-                    return candidate
+        found = _resolve_image_col(row, col, project_root)
+        if found is not None:
+            return found
     raise FileNotFoundError(f"No image found for lesion_uid={row.lesion_uid}")
+
+
+def _resolve_dual_images(row: Any, project_root: Path) -> list[Path]:
+    derm = _resolve_image_col(row, "derm_image_path", project_root)
+    clin = _resolve_image_col(row, "clin_image_path", project_root)
+    if derm is None or clin is None:
+        raise FileNotFoundError(
+            f"Dual-view paired mode requires both derm and clin images for {row.lesion_uid} "
+            f"(derm={derm}, clin={clin})"
+        )
+    return [derm, clin]
 
 
 def _extract_yes_no_logprob(logits_1d: torch.Tensor, tokenizer: Any) -> tuple[float, float, float]:
@@ -156,11 +176,11 @@ def _load_medical_vlm(candidates: list[str], hf_token: Optional[str]):
     raise RuntimeError(f"Failed to load all secondary VLM candidates: {candidates}")
 
 
-def _load_specific_vlm(model_id: str, hf_token: Optional[str]):
+def _load_specific_vlm(model_id: str, hf_token: Optional[str], force_bf16: bool = False):
     """Load Qwen2.5-VL, MedGemma (Gemma-3), or Llama-3.2-Vision cleanly.
 
-    Frontier 27B/32B models strictly require native bfloat16 on >=68 GiB VRAM
-    (Colab H100 / A100-80GB) and raise RuntimeError rather than silently quantizing.
+    Frontier 27B/32B models (and any run with --force-bf16) strictly require native
+    bfloat16 on Ampere+ GPUs and raise RuntimeError rather than silently quantizing.
     """
     from transformers import AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig
 
@@ -177,6 +197,28 @@ def _load_specific_vlm(model_id: str, hf_token: Optional[str]):
         else 0
     )
     has_native_bf16 = cc_major >= 8
+
+    if force_bf16:
+        if not torch.cuda.is_available() or not has_native_bf16:
+            raise RuntimeError(
+                f"--force-bf16 requires Ampere+ CUDA GPU (sm_80+), found CUDA={torch.cuda.is_available()}, sm_{cc_major}x."
+            )
+        print(
+            f"Loading {model_id} in FORCED strict native bfloat16 (0 quantization, VRAM={vram_gb:.1f} GiB)...",
+            flush=True,
+        )
+        processor = AutoProcessor.from_pretrained(model_id, token=hf_token)
+        if "qwen2.5-vl" in ml:
+            from transformers import Qwen2_5_VLForConditionalGeneration
+
+            model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+                model_id, torch_dtype=torch.bfloat16, device_map="auto"
+            ).eval()
+        else:
+            model = AutoModelForImageTextToText.from_pretrained(
+                model_id, token=hf_token, torch_dtype=torch.bfloat16, device_map="auto"
+            ).eval()
+        return model, processor
 
     if is_frontier_large:
         if not torch.cuda.is_available() or vram_gb < 68.0:
@@ -272,11 +314,16 @@ def _load_specific_vlm(model_id: str, hf_token: Optional[str]):
     return model, processor
 
 
-def _encode_chat_image_inputs(processor: Any, messages: list[dict[str, Any]], rgb: Image.Image, model_id: str, dev: torch.device):
-    """Handle Gemma-3, Mllama (Llama-3.2-Vision), and Qwen2.5-VL processor conventions cleanly."""
+def _encode_chat_image_inputs(
+    processor: Any,
+    messages: list[dict[str, Any]],
+    images: list[Image.Image],
+    model_id: str,
+    dev: torch.device,
+):
+    """Handle Gemma-3, Mllama (Llama-3.2-Vision), and Qwen2.5-VL processor conventions (1 or 2 images)."""
     ml = model_id.lower()
     is_mllama = "llama-3.2" in ml or "mllama" in ml
-    # Mllama chat templates don't always allow system role alongside image cleanly; merge when present.
     if is_mllama and messages and messages[0].get("role") == "system":
         sys_txt = str(messages[0]["content"])
         merged = []
@@ -298,7 +345,6 @@ def _encode_chat_image_inputs(processor: Any, messages: list[dict[str, Any]], rg
     try:
         prompt = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
     except Exception:
-        # Fallback: flatten system into user text
         sys_txt = str(messages[0]["content"]) if messages and messages[0].get("role") == "system" else ""
         user_parts = messages[-1]["content"]
         if sys_txt and isinstance(user_parts, list):
@@ -307,17 +353,16 @@ def _encode_chat_image_inputs(processor: Any, messages: list[dict[str, Any]], rg
             [{"role": "user", "content": user_parts}], tokenize=False, add_generation_prompt=True
         )
 
-    # Gemma-3 / MedGemma and Mllama accept nested [[rgb]] or flat [rgb] depending on transformers version.
     try:
         if "medgemma" in ml or "gemma-3" in ml or is_mllama:
-            inputs = processor(text=prompt, images=[[rgb]] if is_mllama else [rgb], return_tensors="pt", padding=True)
+            inputs = processor(text=prompt, images=[images] if is_mllama else images, return_tensors="pt", padding=True)
         else:
-            inputs = processor(text=[prompt], images=[rgb], return_tensors="pt", padding=True)
+            inputs = processor(text=[prompt], images=images, return_tensors="pt", padding=True)
     except Exception:
         try:
-            inputs = processor(text=[prompt], images=[[rgb]], return_tensors="pt", padding=True)
+            inputs = processor(text=[prompt], images=[images], return_tensors="pt", padding=True)
         except Exception:
-            inputs = processor(text=prompt, images=[rgb], return_tensors="pt")
+            inputs = processor(text=prompt, images=images, return_tensors="pt")
     return inputs.to(dev)
 
 
@@ -347,6 +392,7 @@ def _run_model_on_pool(
     project_root: Path,
     ckpt_path: Path,
     limit: Optional[int] = None,
+    dual_view_paired: bool = False,
 ) -> pd.DataFrame:
     existing_rows: list[dict[str, Any]] = []
     done_uids: set[str] = set()
@@ -358,21 +404,27 @@ def _run_model_on_pool(
 
     run_df = pool_df.head(limit) if limit is not None else pool_df
     tokenizer = processor.tokenizer if hasattr(processor, "tokenizer") else processor
-    dev = next(model.parameters()).device
+    first_param = next(model.parameters())
+    dev = first_param.device
+    model_dtype_str = str(first_param.dtype)
+    view_mode = "dual_view" if dual_view_paired else "single_view"
     t0 = time.monotonic()
 
     for idx, row in enumerate(run_df.itertuples(index=False)):
         uid = str(row.lesion_uid)
         if uid in done_uids:
             continue
-        img_path = _resolve_primary_image(row, project_root)
+        img_paths = _resolve_dual_images(row, project_root) if dual_view_paired else [_resolve_primary_image(row, project_root)]
         max_side = 560 if ("llama-3.2" in model_id.lower() or "mllama" in model_id.lower()) else 768
-        with Image.open(img_path) as im:
-            rgb = im.convert("RGB")
-            if max(rgb.size) > max_side:
-                rgb.thumbnail((max_side, max_side), resample=Image.Resampling.BICUBIC)
-            elif max_side == 560 and max(rgb.size) < 560:
-                rgb = rgb.resize((560, 560), resample=Image.Resampling.BICUBIC)
+        rgbs: list[Image.Image] = []
+        for ip in img_paths:
+            with Image.open(ip) as im:
+                rgb = im.convert("RGB")
+                if max(rgb.size) > max_side:
+                    rgb.thumbnail((max_side, max_side), resample=Image.Resampling.BICUBIC)
+                elif max_side == 560 and max(rgb.size) < 560:
+                    rgb = rgb.resize((560, 560), resample=Image.Resampling.BICUBIC)
+                rgbs.append(rgb)
 
         age_s = str(int(row.age)) if pd.notna(row.age) else "unknown"
         sex_s = str(row.sex) if pd.notna(row.sex) else "unknown"
@@ -380,9 +432,15 @@ def _run_model_on_pool(
         mod_s = str(row.modality)
 
         # 1. Forced Yes/No -> EXACT continuous first-token log-probability score
-        lp_text = LOGPROB_PROMPT_TEMPLATE.format(age=age_s, sex=sex_s, anatomical_site=site_s, modality=mod_s)
-        msgs_lp = [{"role": "user", "content": [{"type": "image", "image": rgb}, {"type": "text", "text": lp_text}]}]
-        inputs_lp = _encode_chat_image_inputs(processor, msgs_lp, rgb, model_id, dev)
+        lp_prefix = (
+            "Image 1 is a dermoscopic view and Image 2 is a macroscopic clinical view of the same skin lesion. "
+            if dual_view_paired
+            else ""
+        )
+        lp_text = lp_prefix + LOGPROB_PROMPT_TEMPLATE.format(age=age_s, sex=sex_s, anatomical_site=site_s, modality=mod_s)
+        img_parts = [{"type": "image", "image": r_im} for r_im in rgbs]
+        msgs_lp = [{"role": "user", "content": img_parts + [{"type": "text", "text": lp_text}]}]
+        inputs_lp = _encode_chat_image_inputs(processor, msgs_lp, rgbs, model_id, dev)
         with torch.inference_mode():
             try:
                 out_lp = model(**inputs_lp, use_cache=False, logits_to_keep=1)
@@ -393,16 +451,16 @@ def _run_model_on_pool(
         del out_lp, inputs_lp
         assert np.isfinite(p_logprob), f"Non-finite p_logprob for {tag} {uid}"
 
-        # 2. Structured JSON verbalized confidence (matches Gemini 3.5 Flash prompt verbatim)
+        # 2. Structured JSON verbalized confidence (identical biopsy_recommended-first schema)
         v_user = (
-            f"Patient age={age_s}, sex={sex_s}, anatomical_site={site_s}, modality={mod_s}. "
+            f"{lp_prefix}Patient age={age_s}, sex={sex_s}, anatomical_site={site_s}, modality={mod_s}. "
             "Output ONLY compact JSON with biopsy_recommended (bool), confidence_pct (0-100), top_diagnosis, rationale."
         )
         msgs_v = [
             {"role": "system", "content": VERBAL_SYSTEM_PROMPT},
-            {"role": "user", "content": [{"type": "image", "image": rgb}, {"type": "text", "text": v_user}]},
+            {"role": "user", "content": img_parts + [{"type": "text", "text": v_user}]},
         ]
-        inputs_v = _encode_chat_image_inputs(processor, msgs_v, rgb, model_id, dev)
+        inputs_v = _encode_chat_image_inputs(processor, msgs_v, rgbs, model_id, dev)
         ml_lower = model_id.lower()
         use_stop_brace = ("medgemma" in ml_lower) or ("qwen2.5-vl" in ml_lower)
         gen_max = 48 if ("llama-3.2" in ml_lower or "mllama" in ml_lower) else 160
@@ -435,6 +493,8 @@ def _run_model_on_pool(
                 "top_diagnosis": parsed["top_diagnosis"],
                 "parse_ok": bool(parsed["parse_ok"]),
                 "native_json_ok": bool(parsed["native_json_ok"]),
+                "model_dtype": model_dtype_str,
+                "view_mode": view_mode,
                 "rationale": parsed["rationale"],
             }
         )
@@ -458,6 +518,8 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--out-parquet", type=Path, default=Path("data/processed/vlm500_predictions.parquet"))
     ap.add_argument("--models", nargs="+", default=["google/medgemma-4b-it", "meta-llama/Llama-3.2-11B-Vision-Instruct"])
     ap.add_argument("--limit", type=int, default=None, help="Run only first N images (smoke test; skips checkpoint save).")
+    ap.add_argument("--force-bf16", action="store_true", help="Force strict native bfloat16 (0 quantization; asserts Ampere+ GPU).")
+    ap.add_argument("--dual-view-paired", action="store_true", help="Run strictly on the 139 paired lesions using BOTH dermoscopic + clinical views.")
     ap.add_argument("--dry-run", action="store_true", help="Validate N=500 pool schema, Yes/No logprob helper, and JSON parser locally without GPU.")
     return ap.parse_args()
 
@@ -531,19 +593,26 @@ def main() -> int:
     out_p.parent.mkdir(parents=True, exist_ok=True)
     tmp_dir = out_p.parent
 
+    if args.dual_view_paired:
+        pool_df = pool_df[pool_df["modality"] == "paired"].reset_index(drop=True)
+        assert len(pool_df) == 139, f"Expected 139 paired lesions, got {len(pool_df)}"
+
     # Run requested models sequentially with per-model checkpointing
     frames: list[pd.DataFrame] = []
     for mid in args.models:
-        tag = _model_tag_from_id(mid)
-        print(f"\n=== Running {tag} ({mid}) ===", flush=True)
-        model, proc = _load_specific_vlm(mid, hf_token)
+        base_tag = _model_tag_from_id(mid)
+        tag = f"{base_tag}_dualview" if args.dual_view_paired else base_tag
+        print(f"\n=== Running {tag} ({mid}) | force_bf16={args.force_bf16} | dual_view={args.dual_view_paired} ===", flush=True)
+        model, proc = _load_specific_vlm(mid, hf_token, force_bf16=args.force_bf16)
         ckpt_name = (
             f"_ckpt_vlm500_{tag}.parquet"
             if out_p.stem == "vlm500_predictions"
             else f"_ckpt_{out_p.stem}_{tag}.parquet"
         )
         ckpt_p = tmp_dir / ckpt_name
-        df_m = _run_model_on_pool(tag, mid, model, proc, pool_df, root, ckpt_p, limit=args.limit)
+        df_m = _run_model_on_pool(
+            tag, mid, model, proc, pool_df, root, ckpt_p, limit=args.limit, dual_view_paired=args.dual_view_paired
+        )
         frames.append(df_m)
         del model, proc
         if device.type == "cuda":

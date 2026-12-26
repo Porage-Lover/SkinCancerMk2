@@ -9,7 +9,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from backend.core.schemas import Modality, QCGateResult, QCStatus
+from backend.core.schemas import AnatomicalDomain, Modality, QCGateResult, QCStatus
 from backend.models.medsam_xai import render_mask_overlay_base64, segment_lesion_medsam
 
 MONET_ARTIFACT_NAMES: tuple[str, ...] = (
@@ -52,11 +52,13 @@ def extract_monet_targets(parsed: dict[str, object]) -> tuple[np.ndarray, np.nda
             break
     return monet_target, monet_mask, ruler_val
 
+# Validation-calibrated 2nd-percentile ROI Laplacian variance thresholds (Tier-A val, n=869 valid ROIs)
 DEFAULT_TAU_BLUR: dict[Modality, float] = {
-    Modality.DERMOSCOPIC: 25.0,
-    Modality.PAIRED: 25.0,
-    Modality.CLINICAL: 20.0,
+    Modality.DERMOSCOPIC: 6.68,
+    Modality.PAIRED: 6.68,
+    Modality.CLINICAL: 11.06,
 }
+ACRAL_DERM_TAU_BLUR: float = 7.07
 
 
 class QCArtifactMLP(nn.Module):
@@ -151,8 +153,17 @@ def evaluate_qc_gate(
     ruler_head_trained: Optional[bool] = None,
     tau_blur: Optional[dict[Modality, float]] = None,
     include_overlay: bool = False,
+    anatomical_domain: Optional[AnatomicalDomain] = None,
 ) -> QCGateResult:
-    """Run guarded MedSAM ROI QC + ROI-scoped blur + soft shortcut-artifact warning gate."""
+    """Run guarded MedSAM ROI QC + ROI-scoped blur + soft shortcut-artifact warning gate.
+
+    Aligned with validation-calibrated non-blocking acquisition feedback:
+      - Drops the uncalibrated upper area bound (>0.95) because close-up dermoscopy lesions
+        routinely fill >95% of the frame (retains empty/tiny <0.005 guard).
+      - Applies validation 2nd-percentile blur cutoffs (6.68 non-acral derm/paired,
+        7.07 acral derm, 11.06 clinical).
+      - Quarantines MONET shortcut warnings strictly to DERMOSCOPIC/PAIRED views.
+    """
     if precomputed_mask is not None:
         mask = np.asarray(precomputed_mask, dtype=bool)
         mask_area_ratio = float(mask.sum()) / float(mask.size) if mask.size > 0 else 0.0
@@ -167,8 +178,8 @@ def evaluate_qc_gate(
 
     overlay_b64 = render_mask_overlay_base64(image_rgb, mask) if include_overlay else None
 
-    # 1. Empty / degenerate mask guard
-    if mask_area_ratio < 0.005 or mask_area_ratio > 0.95:
+    # 1. Empty / tiny mask guard (upper >0.95 bound removed for close-up dermoscopy)
+    if mask_area_ratio < 0.005:
         return QCGateResult(
             status=QCStatus.RETAKE_REQUIRED,
             mask_area_ratio=mask_area_ratio,
@@ -181,8 +192,17 @@ def evaluate_qc_gate(
 
     # 2. ROI-scoped Laplacian blur check (15% dilated rim)
     thresholds = tau_blur or DEFAULT_TAU_BLUR
+    blur_cutoff = (
+        ACRAL_DERM_TAU_BLUR
+        if (
+            tau_blur is None
+            and modality == Modality.DERMOSCOPIC
+            and anatomical_domain == AnatomicalDomain.ACRAL_GLABROUS
+        )
+        else thresholds[modality]
+    )
     sigma_roi_sq = compute_roi_blur_variance(image_rgb, mask)
-    if not np.isfinite(sigma_roi_sq) or sigma_roi_sq < thresholds[modality]:
+    if not np.isfinite(sigma_roi_sq) or sigma_roi_sq < blur_cutoff:
         safe_sigma = sigma_roi_sq if np.isfinite(sigma_roi_sq) else 0.0
         return QCGateResult(
             status=QCStatus.RETAKE_REQUIRED,

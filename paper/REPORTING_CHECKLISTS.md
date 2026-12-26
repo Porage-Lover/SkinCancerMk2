@@ -25,7 +25,7 @@ Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/Skin
 | 9c | Image pre-processing, canonical resizing & 8-view TTA | Methods | Complete |
 | 10 | Sample size & subgroup counts (`N=2,238`, Tier-A/B, `FST I–III/IV–VI`, `Acral`, `VLM-500` overlap) | Results (§1, §5); Ext. Data Table 1 | Complete |
 | 11 | Model architecture, LoRA, L2 stacking (`val n=749`) & negative clin.-view aug. ablation | Results (§2); Methods | Complete |
-| 12 | Tuning, patient-grouped WCP, parameter-free $p_\infty$ gate & 7-variant ablation | Results (§3); Methods; Table 2 | Complete |
+| 12 | Tuning, patient-grouped WCP, parameter-free $p_\infty$ gate, Vovk reservoir guard & 8-variant ablation | Results (§3); Methods; Table 2 | Complete |
 | 13 | Class imbalance handling (focal loss, label-conditional conformal) | Methods | Complete |
 | 14 | Internal vs. zero-shot external vs. WCP vs. IPW-ACI vs. $p_\infty$-gated vs. 50% site-cal | Results (§2–§3); Tables 1–2 | Complete |
 | 15 | Metrics: AUROC, AUPRC, slope, CITL, O:E, Brier, ECE, ESS, $p_\infty$, $q_1=1$ freezes, DCA | Tables 1–3; Figs. 2–3; Methods | Complete |
@@ -36,11 +36,11 @@ Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/Skin
 | 20a | Overall, Tier-A/B & subgroup diagnostic performance verbatim | Results (§2–§5); Tables 1–3 | Complete |
 | 20b | Calibration curves, slope, CITL, O:E, Brier, ECE (no Hosmer-Lemeshow) | Results (§2); Table 1; Fig. 2d | Complete |
 | 21 | Ensemble-aligned DCA (specialist 5%–50% vs. primary-care 2% & prior-shifted limits) | Results (§4); Discussion; Fig. 2d | Complete |
-| 22 | Multi-vendor 3B–32B VLM-500 (5 VLMs + Tier-A/B split, Nested-120 modality & scaling diag.) | Results (§5); Table 3; Fig. 3 | Complete |
-| 23 | Module audits (MedSAM feedback, MONET quarantine, checklists, FAISS FST IV–VI, RAG) | Results (§6–§7); Fig. 4 | Complete |
+| 22 | Harmonized native-bf16 3B–32B VLM-500 (5 VLMs + Tier-A/B split, dual-view paired-139 & scaling diag.) | Results (§5); Table 3; Fig. 3 | Complete |
+| 23 | Module audits & production quarantines (MedSAM API, MONET, FAISS $n_{\mathrm{mal}} \ge 20$, summed-family RAG) | Results (§6–§7); Fig. 4 | Complete |
 | 24 | Prospective clinician validation scope boundary as future work | Discussion (Limitations) | Complete |
-| 25 | Interpretation of Kish ESS paradox, 190:1 step asymmetry, $q_1=1$ freezes & acral tail | Results (§3, §5); Discussion | Complete |
-| 26 | Limitations (retrospective bias, DDI III–IV, Qwen key-order/precision, benign PDF gap) | Discussion | Complete |
+| 25 | Interpretation of Kish ESS paradox, Vovk non-degeneracy guard, $q_1=1$ freezes & acral tail | Results (§3, §5); Discussion | Complete |
+| 26 | Limitations (retrospective bias, DDI III–IV, no >70B/GPT/Claude, discharge biopsy ethics, benign PDF gap) | Discussion | Complete |
 | 27 | Clinical deployment requirements (ethical audit limits, token logits, site calibration) | Discussion | Complete |
 
 ---
@@ -65,8 +65,8 @@ Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/Skin
 | Item | Requirement | Location in Manuscript | Status |
 | :--- | :--- | :--- | :---: |
 | Model identities & versions | `MedGemma-4B/27B-IT`, `Qwen2.5-VL-3B/7B/32B-Instruct`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `llama3.1` (8B) | Results (§5, §7); Table 3; Methods | Complete |
-| Continuous vs. verbalized scores | Exact token log-odds (`497–500` raw distinct) vs. verbalized ties (`5–10` unique) across `3B–32B` | Results (§5); Table 3; Fig. 3a–b | Complete |
+| Continuous vs. verbalized scores | Harmonized native-bf16 exact token log-odds (`495–500` raw distinct) vs. verbalized ties (`5–10` unique) across `3B–32B` + dual-view paired-139 ablation | Results (§5); Table 3; Fig. 3a–b | Complete |
 | Symmetric conformal VLM | Identical 5-fold cross-validated split conformal across `N=500`, `Tier-B (303)`, `FST IV–VI (218)`, `Acral (113)` & `Nested 120` | Results (§5); Table 3; Fig. 3 | Complete |
-| Retrieval relevance & safety | Unfiltered vs. category-routed `Q→G` (`0.0%` bleed), `SCC/AKIEC` (`58.3%` bleed) & stopgap benign kw filter | Results (§7); Fig. 4c | Complete |
-| Hallucination & grounding audit | Live 120-case Llama 3.1 audit (unfiltered chunks): schema, numeric & verbatim substring failure | Results (§7); Fig. 4c | Complete |
+| Retrieval relevance & safety | Unfiltered vs. summed-family routed `Q→G` (`0.0%` bleed), `SCC/AKIEC` (`66.7%` Rec@4) & benign/diagnostic surgical filter | Results (§7); Fig. 4c | Complete |
+| Hallucination & grounding audit | Synchronized live 120-case Llama 3.1 audit on routed chunks (`100.0%` schema, `97.5%` numeric, `18.33%` verbatim, `82.5%` interception) | Results (§7); Fig. 4c | Complete |
 | Failure-mode mitigation | Benign-excluded, category-routed deterministic extractive guideline injection | Results (§7); Discussion | Complete |

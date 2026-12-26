@@ -189,6 +189,9 @@ def build_evidence_bank_from_arrays(
     return cutoff
 
 
+MALIGNANT_DX_LABELS: frozenset[str] = frozenset({"mel", "bcc", "sccka", "akiec"})
+
+
 class PhenotypeRetriever:
     """Stratum-filtered whitened FAISS k-NN evidence retriever."""
 
@@ -196,10 +199,12 @@ class PhenotypeRetriever:
         self,
         bank_dir: Path = Path("data/evidence_bank"),
         cutoffs_path: Optional[Path] = Path("data/processed/retrieval_cutoffs.json"),
+        min_stratum_malignant: int = 20,
     ) -> None:
         faiss.omp_set_num_threads(1)
         self.bank_dir = Path(bank_dir)
         self.cutoffs_path = cutoffs_path
+        self.min_stratum_malignant = int(min_stratum_malignant)
         self._indexes: dict[str, faiss.Index] = {}
         self._whiteners: dict[str, WhiteningTransform] = {}
         self._cutoffs: dict[str, float] = (
@@ -306,7 +311,17 @@ class PhenotypeRetriever:
         candidate_ids, meta_by_idx, apply_fst = self._candidate_ids_for_stratum(
             backbone_id, modality, anatomical_domain, fst_stratum
         )
-        if len(candidate_ids) < k:
+        n_mal_stratum = sum(
+            1
+            for m in meta_by_idx.values()
+            if str(m.get("dx_label", "")).lower() in MALIGNANT_DX_LABELS
+        )
+        # Clinical safety quarantine: suppress neighbor panels when the matched training stratum
+        # holds fewer than `min_stratum_malignant` biopsy-proven malignant anchors (e.g., CLINICAL|FST_IV_VI
+        # has n_mal=15 < 20, where displaying k=3 neighbors produced 58.3% benign-majority panels on cancers).
+        if len(candidate_ids) < k or (
+            self.min_stratum_malignant > 0 and n_mal_stratum < self.min_stratum_malignant
+        ):
             return RetrievalResult(
                 support_status=RetrievalSupportStatus.INSUFFICIENT_MATCHING_REFERENCE,
                 fst_filter_applied=apply_fst,

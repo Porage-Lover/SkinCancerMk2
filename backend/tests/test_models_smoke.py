@@ -82,7 +82,8 @@ def test_qc_empty_and_degenerate_masks_short_circuit_and_soft_shortcut_warnings(
     assert res_empty.status == QCStatus.RETAKE_REQUIRED
     assert "invalid_lesion_roi" in res_empty.flagged_artifacts
 
-    # 2. Oversized mask (> 0.95) -> RETAKE_REQUIRED
+    # 2. Close-up full-frame mask (> 0.95) PASSES under validation-calibrated non-blocking QC
+    #    (upper > 0.95 bound removed because close-up dermoscopy lesions routinely fill >95% of frame)
     full_mask = np.ones((256, 256), dtype=bool)
     res_full = evaluate_qc_gate(
         image_rgb=sharp_rgb,
@@ -90,8 +91,8 @@ def test_qc_empty_and_degenerate_masks_short_circuit_and_soft_shortcut_warnings(
         medsam_model=None,
         precomputed_mask=full_mask,
     )
-    assert res_full.status == QCStatus.RETAKE_REQUIRED
-    assert "invalid_lesion_roi" in res_full.flagged_artifacts
+    assert res_full.status == QCStatus.PASS
+    assert "invalid_lesion_roi" not in res_full.flagged_artifacts
 
     # 3. MedSAM unavailable with no precomputed mask -> empty mask fallback -> RETAKE_REQUIRED (zero Otsu fallback)
     res_no_medsam = evaluate_qc_gate(

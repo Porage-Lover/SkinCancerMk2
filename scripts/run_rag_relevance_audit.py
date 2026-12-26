@@ -29,6 +29,11 @@ def _eval_mode(retriever: GuidelineRetriever, pool: list[dict[str, Any]], dx_loo
         pred_dx = a4.predicted_11class.value if a4.predicted_11class is not None else "none"
         gt_dx = dx_lookup.get(uid, "nan")
         route_label, _, allowed = retriever.build_routing_plan(a4)
+        routed_fam = (
+            route_label.replace("cancer_", "")
+            if (use_routing and route_label.startswith("cancer_"))
+            else pred_dx
+        )
         chunks = retriever.retrieve(a4, top_k=4, use_category_routing=use_routing)
         docs = [c.source_document for c in chunks]
         texts = [c.text.lower() for c in chunks]
@@ -36,6 +41,7 @@ def _eval_mode(retriever: GuidelineRetriever, pool: list[dict[str, Any]], dx_loo
             {
                 "case_id": cid,
                 "pred_dx": pred_dx,
+                "routed_fam": routed_fam,
                 "gt_dx": gt_dx,
                 "triage_action": a4.triage_action.value,
                 "route_label": route_label,
@@ -77,7 +83,7 @@ def _eval_mode(retriever: GuidelineRetriever, pool: list[dict[str, Any]], dx_loo
             "wrong_cancer_bleed_rate": float(np.mean(bleeds)),
         }
 
-    q_elig = [r for r in records if r["pred_dx"] in GUIDELINE_SOURCE_FAMILIES]
+    q_elig = [r for r in records if r["routed_fam"] in GUIDELINE_SOURCE_FAMILIES]
     gt_elig = [r for r in records if r["gt_dx"] in GUIDELINE_SOURCE_FAMILIES]
     other_72 = [r for r in records if r["gt_dx"] not in GUIDELINE_SOURCE_FAMILIES]
     low_risk_ben = [r for r in other_72 if r["triage_action"] == "LOW_RISK_MONITOR"]
@@ -98,10 +104,10 @@ def _eval_mode(retriever: GuidelineRetriever, pool: list[dict[str, Any]], dx_loo
 
     return {
         "query_to_guideline": {
-            "OVERALL": _score(q_elig, "pred_dx"),
-            "mel": _score([r for r in q_elig if r["pred_dx"] == "mel"], "pred_dx"),
-            "bcc": _score([r for r in q_elig if r["pred_dx"] == "bcc"], "pred_dx"),
-            "sccka_akiec": _score([r for r in q_elig if r["pred_dx"] in ("sccka", "akiec")], "pred_dx"),
+            "OVERALL": _score(q_elig, "routed_fam"),
+            "mel": _score([r for r in q_elig if r["routed_fam"] == "mel"], "routed_fam"),
+            "bcc": _score([r for r in q_elig if r["routed_fam"] == "bcc"], "routed_fam"),
+            "sccka_akiec": _score([r for r in q_elig if r["routed_fam"] in ("sccka", "akiec")], "routed_fam"),
         },
         "ground_truth_biopsy_to_guideline": {
             "OVERALL": _score(gt_elig, "gt_dx"),

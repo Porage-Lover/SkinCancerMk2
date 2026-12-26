@@ -231,7 +231,9 @@ def test_whitened_faiss_retrieval_macos_coexistence_fst_transparency_and_padding
         whitening_dim=dim,
     )
 
-    retriever = PhenotypeRetriever(bank_dir=bank_dir, cutoffs_path=cutoffs_path)
+    retriever = PhenotypeRetriever(
+        bank_dir=bank_dir, cutoffs_path=cutoffs_path, min_stratum_malignant=0
+    )
 
     # 1. DERMOSCOPIC query with FST_I_III supplied, but derm bank lacks clinician FST -> fst_filter_applied=False
     res_derm = retriever.query(
@@ -257,6 +259,18 @@ def test_whitened_faiss_retrieval_macos_coexistence_fst_transparency_and_padding
     assert res_clin.support_status == RetrievalSupportStatus.SUPPORTED
     assert len(res_clin.neighbors) == 3
     assert all(n.fst_clinician in {4, 5, 6} for n in res_clin.neighbors)
+
+    # 2b. Default production min_stratum_malignant=20 safety guard quarantines under-supported stratum (5 < 20)
+    prod_retriever = PhenotypeRetriever(bank_dir=bank_dir, cutoffs_path=cutoffs_path)
+    res_quarantined = prod_retriever.query(
+        backbone_id=BackboneId.DERMFM_ZERO,
+        z_joint=z_train[8],
+        modality=Modality.CLINICAL,
+        anatomical_domain=AnatomicalDomain.NON_ACRAL_CUTANEOUS,
+        fst_stratum=FSTStratum.FST_IV_VI,
+    )
+    assert res_quarantined.support_status == RetrievalSupportStatus.INSUFFICIENT_MATCHING_REFERENCE
+    assert res_quarantined.neighbors == []
 
     # 3. Stratum with only 2 rows -> strips idx==-1 sentinel and returns INSUFFICIENT_MATCHING_REFERENCE
     res_small = retriever.query(

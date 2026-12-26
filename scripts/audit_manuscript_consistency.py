@@ -386,12 +386,24 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("ca_ddi2_ipw01_frz", f"{ca['DDI2']['ipw_baseline_a001']['max_consecutive_freeze_mean']:.1f}"),
     ])
 
-    # Paired modality audit (MILK10k non-pigmented carcinoma inversion vs MRA-MIDAS/Derm7pt)
+    # Paired modality audit + controlled dual-view paired-139 ablation (native bfloat16)
     pa = vm["paired_modality_audit"]["by_dataset"]
+    dv = vm["paired_139_dualview_ablation"]["models"]
     checks.extend([
-        ("pa_mra_mg27", f"{pa['mra_midas']['medgemma_27b_it_logprob_auroc']:.3f}"),
-        ("pa_mra_q7", f"{pa['mra_midas']['qwen2_5_vl_7b_logprob_auroc']:.3f}"),
         ("pa_milk_ens", f"{pa['milk10k']['ensemble_auroc']:.3f}"),
+        ("dv_q7_sv", f"{dv['qwen2_5_vl_7b']['single_view_auroc']:.4f}"),
+        ("dv_q7_dv", f"{dv['qwen2_5_vl_7b']['dual_view_auroc']:.4f}"),
+        ("dv_q7_p", f"{dv['qwen2_5_vl_7b']['delong_p']:.4f}"),
+        ("dv_mg4_sv", f"{dv['medgemma_4b_it']['single_view_auroc']:.4f}"),
+        ("dv_mg4_dv", f"{dv['medgemma_4b_it']['dual_view_auroc']:.4f}"),
+        ("dv_mg4_p", f"{dv['medgemma_4b_it']['delong_p']:.4f}"),
+        # Multi-modality Tier-A (n=1,099) p_inf gate controls
+        ("ta_mm_iid_pinf", f"{tav['tier_a_shifted_gate_checks']['multimod_tier_a_cal_to_test']['median_p_inf']:.4f}"),
+        ("ta_mm_d7_pinf", f"{tav['tier_a_shifted_gate_checks']['multimod_tier_a_minus_derm7pt_to_derm7pt']['median_p_inf']:.4f}"),
+        ("ta_mm_milk_pinf", f"{tav['tier_a_shifted_gate_checks']['multimod_tier_a_minus_milk10k_to_milk10k']['median_p_inf']:.4f}"),
+        # FAISS n_mal>=20 production quarantine
+        ("faiss_q20_sup", f"{fr['min_stratum_malignant_20_quarantine']['OVERALL']['n_supported']:,}"),
+        ("faiss_q20_acr_sens", f"{100*fr['min_stratum_malignant_20_quarantine']['ACRAL_GLABROUS']['supported_majority_vote_sensitivity']:.1f}%"),
     ])
 
     # 27B / 32B modality Simpson's paradox vs biopsy conservatism diagnostics
@@ -532,9 +544,15 @@ def main() -> int:
             reader = pypdf.PdfReader(str(pdf_path))
             pdf_txt = "\n".join((p.extract_text() or "") for p in reader.pages)
             pdf_txt_norm = pdf_txt.replace("\u2212", "-").replace("–", "-")
-            for tok in ["-1.106", "-1.205", "95.53", "98.97", "96.27", "0.6140", "0.6495", "30.7%", "0.0379", "304.2"]:
+            for tok in [
+                "-1.106", "-1.205", "96.22", "97.28", "96.27", "46.0",
+                "0.7021", "0.6639", "0.6140", "0.6495", "30.7%", "0.0379",
+                "0.5089", "0.5268", "83.3%", "18.33%", "Extended Data Table 1",
+            ]:
                 if tok not in pdf_txt_norm:
                     pdf_missing_tokens.append(tok)
+            if "Table 4: Extended Data Table 1" in pdf_txt_norm or "safety-guaranteed" in pdf_txt_norm.lower():
+                pdf_missing_tokens.append("REGRESSION_FOUND_IN_PDF")
         except Exception as exc:
             pdf_missing_tokens.append(f"pypdf_error:{exc}")
     pdf_extract_ok = pdf_ok and len(pdf_missing_tokens) == 0
