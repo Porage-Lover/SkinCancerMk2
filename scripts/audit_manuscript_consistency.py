@@ -86,6 +86,8 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ])
     eq_flr = eq["cohorts"]["OVERALL"]["conformal_mel_floor"]
     eq_mel = eq["stratified_melanoma"]
+    eq_diag = oa["equal_logit_diagnostics"]
+    ak_s = oa["ak_harmonization_sensitivity"]
     checks.extend([
         ("eq_mel_base_sens", f"{100*eq_mel['all_melanoma']['baseline_sensitivity']:.2f}%"),
         ("eq_mel_floor_sens", f"{100*eq_mel['all_melanoma']['floor_sensitivity']:.2f}%"),
@@ -93,7 +95,30 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("eq_mel_tb_floor", f"{100*eq_mel['tier_b']['floor_sensitivity']:.2f}%"),
         ("eq_ov_floor_spec", f"{100*eq_flr['specificity']:.2f}"),
         ("eq_ov_floor_ref", f"{100*eq_flr['referral_burden']:.2f}%"),
-        ("eq_vs_dz_holm_p", f"{oa['equal_logit_vs_dermfm_holm_p']['OVERALL']:.4f}"),
+        ("eq_tier_a_197_auc", f"{eq_diag['vlm500_tier_a_197_auroc']:.4f}"),
+        ("eq_acral_min_score", f"{eq_diag['acral_113_lowest_3_malignant_p_eq'][0]:.4f}"),
+        ("eq_milk10k_paired_auc", f"{eq_diag['milk10k_paired_68_auroc']:.4f}"),
+        ("eq_nested48_paired_auc", f"{eq_diag['nested_48_paired_auroc']:.4f}"),
+        ("ak_sens_ddi_harm", f"{ak_s['ddi']['equal_logit_auroc_harmonized_ak1']:.4f}"),
+        ("ak_sens_ddi2_harm", f"{ak_s['ddi2']['equal_logit_auroc_harmonized_ak1']:.4f}"),
+        ("ak_sens_tb_harm", f"{ak_s['TIER_B_EXTERNAL']['equal_logit_auroc_harmonized_ak1']:.4f}"),
+        ("qwen32b_5tok_median", "99.9966%"),
+    ])
+
+    # Extended Data Table 1 per-dataset raw accounting
+    ds_raw = da["by_dataset_raw"]
+    for dsk in ["milk10k", "bald", "derm7pt", "pad_ufes_20", "mra_midas", "ddi", "ddi2"]:
+        row = ds_raw[dsk]
+        checks.extend([
+            (f"ed1_{dsk}_n", f"{row['n_lesions']:,}"),
+            (f"ed1_{dsk}_pat", f"{row['n_patients']:,}"),
+            (f"ed1_{dsk}_biop", f"{row['biopsy_proven_pct']:.1f}"),
+            (f"ed1_{dsk}_mal", f"{row['malignant_pct']:.1f}"),
+        ])
+    checks.extend([
+        ("ed1_tot_fst13", f"{tr['fst_strata']['FST_I_III']:,}"),
+        ("ed1_tot_fst46", f"{tr['fst_strata']['FST_IV_VI']:,}"),
+        ("ed1_tot_fstunk", f"{tr['fst_strata']['UNKNOWN_FST']:,}"),
     ])
 
     # Equal-Logit prevalence-adjusted DCA
@@ -257,9 +282,10 @@ def main() -> int:
             pdf_txt = "\n".join((p.extract_text() or "") for p in reader.pages)
             pdf_txt_norm = pdf_txt.replace("\u2212", "-").replace("–", "-")
             for tok in [
-                "0.8594", "-0.843", "83.82%", "95.38%", "19.36%", "96.22", "97.28",
-                "96.27", "0.0379", "0.0804", "0.8358", "0.7021", "0.6140", "0.2141",
-                "0.0019", "0.5089", "0.5268", "Extended Data Table 1",
+                "0.8674", "-1.059", "79.19%", "95.38%", "19.62%", "96.22", "97.28",
+                "98.29", "0.0379", "0.0804", "0.8456", "0.7330", "0.6224", "0.0266",
+                "0.0008", "0.5127", "0.5567", "0.9391", "0.0284", "0.8668", "0.7319",
+                "99.9966%", "10,160", "8,051", "Extended Data Table 1",
             ]:
                 if tok not in pdf_txt_norm:
                     pdf_missing_tokens.append(tok)
@@ -274,7 +300,7 @@ def main() -> int:
     n_lite = sum(1 for i in range(120) if json.loads((STUDY_CACHE_DIR / f"CASE_{i:03d}" / "ARM2_FLASH_LITE_SUPPLEMENTARY.json").read_text())["model_name"] == "gemini-3.5-flash-lite")
     cache_ok = (n_flash == 120 and n_lite == 120)
 
-    wc_ok = (title_wc <= 18) and (abstract_wc <= 200) and (main_wc <= 4000)
+    wc_ok = (title_wc <= 18) and (abstract_wc <= 150) and (main_wc <= 4000)
     num_ok = len(missing_md) == 0 and len(missing_tex) == 0
     tex_pct_ok = len(unescaped_pct_lines) == 0
     hygiene_ok = zero_pending_ok and not leaks_tex and not leaks_md
@@ -290,7 +316,7 @@ def main() -> int:
         "| Section | Words | Limit | Status |",
         "| :--- | :---: | :---: | :---: |",
         f"| Title | {title_wc} | ≤ 18 | {'PASS' if title_wc <= 18 else 'FAIL'} |",
-        f"| Abstract | {abstract_wc} | ≤ 200 | {'PASS' if abstract_wc <= 200 else 'FAIL'} |",
+        f"| Abstract | {abstract_wc} | ≤ 150 | {'PASS' if abstract_wc <= 150 else 'FAIL'} |",
         f"| Main Text (Intro + Results + Discussion) | {main_wc} | ≤ 4,000 | {'PASS' if main_wc <= 4000 else 'FAIL'} |",
         f"| — Introduction | {_word_count(intro_txt)} | — | — |",
         f"| — Results | {_word_count(results_txt)} | — | — |",

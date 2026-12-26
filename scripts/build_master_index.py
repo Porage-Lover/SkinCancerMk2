@@ -362,7 +362,7 @@ def _map_dx_to_11class(raw_dx: object) -> Optional[DX11Class]:
     tokens = set(re.findall(r"[a-z0-9]+", s))
     if "melanoma" in s or "mel" in tokens:
         return DX11Class.MEL
-    if "basal" in s or "bcc" in tokens:
+    if "basal cell" in s or "basal-cell" in s or "bcc" in tokens:
         return DX11Class.BCC
     if (
         "squamous" in s
@@ -374,7 +374,14 @@ def _map_dx_to_11class(raw_dx: object) -> Optional[DX11Class]:
     if "actinic" in s or bool(tokens & {"ak", "ack", "akiec"}):
         return DX11Class.AKIEC
     if (
-        "mycosis" in s
+        "onychomycosis" in s
+        or "coccidioidomycosis" in s
+        or "dermatomycosis" in s
+        or "tinea" in s
+    ):
+        return DX11Class.INF
+    if (
+        "mycosis fungoides" in s
         or "lymphoma" in s
         or "kaposi" in s
         or "sarcoma" in s
@@ -968,16 +975,15 @@ def _parse_tier_b(raw_dir: Path) -> list[_RawLesionRecord]:
                             if (path_raw is None or (isinstance(path_raw, float) and np.isnan(path_raw)) or pd.isna(path_raw))
                             else str(path_raw).strip().lower()
                         )
-                        mel_flag = str(base.get("midas_melanoma") or "").strip().lower() in {"yes", "true", "1"}
+                        # NOTE: midas_melanoma is patient-level personal history of melanoma (0 patients vary across lesions),
+                        # NOT a lesion-level histopathologic diagnosis; derive biopsy/dx/malignancy strictly from midas_path.
                         biopsed = (not is_ctrl) and (
-                            path_clean not in {"", "0", "nan", "none", "<na>"} or mel_flag
+                            path_clean not in {"", "0", "nan", "none", "<na>"}
                         )
-                        dx11 = _map_dx_to_11class(path_raw) or (
-                            _map_dx_to_11class("melanoma") if mel_flag else None
-                        )
+                        dx11 = _map_dx_to_11class(path_raw)
                         if pd.notna(base.get("malignancy_binary")):
                             mal = int(float(base.get("malignancy_binary", 0)))
-                        elif mel_flag or path_clean.startswith("malignant") or (dx11 in MALIGNANT_11_CLASSES):
+                        elif path_clean.startswith("malignant") or (dx11 in MALIGNANT_11_CLASSES):
                             mal = 1
                         else:
                             mal = 0
