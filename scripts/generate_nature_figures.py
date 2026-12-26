@@ -380,31 +380,32 @@ def generate_fig3_vlm_fair_benchmark(stats: dict) -> None:
     ax_b.set_title("b", loc="left", fontweight="bold", fontsize=9, x=-0.16)
     ax_b.spines["top"].set_visible(False); ax_b.spines["right"].set_visible(False)
 
-    # Panel c: Powered Subgroups (N=500) + Nested 120 Scaling & Multi-Vendor Comparison
+    # Panel c: Powered Subgroups (N=500) + Nested 120 Scaling & Multi-Vendor Comparison (incl. MG-4B vb transparency)
     ax_c = axes[2]
     n120 = v500["nested_120_4way"]
     c_fst = v500["cohorts_500"]["FST_IV_VI_218"]
     c_acr = v500["cohorts_500"]["ACRAL_113"]
     groups_c = [
-        ("All\n(500)", ov5["p_mal_ensemble"]["auroc"], ov5["medgemma_27b_it_logprob"]["auroc"], ov5["medgemma_4b_it_logprob"]["auroc"], ov5["qwen2_5_vl_32b_logprob"]["auroc"], ov5["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
-        ("IV–VI\n(218)", c_fst["p_mal_ensemble"]["auroc"], c_fst["medgemma_27b_it_logprob"]["auroc"], c_fst["medgemma_4b_it_logprob"]["auroc"], c_fst["qwen2_5_vl_32b_logprob"]["auroc"], c_fst["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
-        ("Acral\n(113)", c_acr["p_mal_ensemble"]["auroc"], c_acr["medgemma_27b_it_logprob"]["auroc"], c_acr["medgemma_4b_it_logprob"]["auroc"], c_acr["qwen2_5_vl_32b_logprob"]["auroc"], c_acr["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
-        ("Nest.\n(120)", n120["p_mal_ensemble"]["auroc"], n120["medgemma_27b_it_logprob"]["auroc"], n120["medgemma_4b_it_logprob"]["auroc"], n120["qwen2_5_vl_32b_logprob"]["auroc"], n120["qwen2_5_vl_7b_logprob"]["auroc"], n120["gemini_3_5_flash_verbal"]["auroc"]),
+        ("All\n(500)", ov5["p_mal_ensemble"]["auroc"], ov5["medgemma_27b_it_logprob"]["auroc"], ov5["medgemma_4b_it_logprob"]["auroc"], ov5["medgemma_4b_it_verbal"]["auroc"], ov5["qwen2_5_vl_32b_logprob"]["auroc"], ov5["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
+        ("IV–VI\n(218)", c_fst["p_mal_ensemble"]["auroc"], c_fst["medgemma_27b_it_logprob"]["auroc"], c_fst["medgemma_4b_it_logprob"]["auroc"], c_fst["medgemma_4b_it_verbal"]["auroc"], c_fst["qwen2_5_vl_32b_logprob"]["auroc"], c_fst["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
+        ("Acral\n(113)", c_acr["p_mal_ensemble"]["auroc"], c_acr["medgemma_27b_it_logprob"]["auroc"], c_acr["medgemma_4b_it_logprob"]["auroc"], c_acr["medgemma_4b_it_verbal"]["auroc"], c_acr["qwen2_5_vl_32b_logprob"]["auroc"], c_acr["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
+        ("Nest.\n(120)", n120["p_mal_ensemble"]["auroc"], n120["medgemma_27b_it_logprob"]["auroc"], n120["medgemma_4b_it_logprob"]["auroc"], n120["medgemma_4b_it_verbal"]["auroc"], n120["qwen2_5_vl_32b_logprob"]["auroc"], n120["qwen2_5_vl_7b_logprob"]["auroc"], n120["gemini_3_5_flash_verbal"]["auroc"]),
     ]
     xc = np.arange(len(groups_c))
-    w = 0.135
-    ax_c.bar(xc - 2.5 * w, [g[1] for g in groups_c], width=w, color=OI["blue"], edgecolor="#222222", lw=0.30, label="Ensemble")
-    ax_c.bar(xc - 1.5 * w, [g[2] for g in groups_c], width=w, color=OI["green"], edgecolor="#222222", lw=0.30, label="MG-27B (lp)")
-    ax_c.bar(xc - 0.5 * w, [g[3] for g in groups_c], width=w, color=OI["orange"], edgecolor="#222222", lw=0.30, label="MG-4B (lp)")
-    ax_c.bar(xc + 0.5 * w, [g[4] for g in groups_c], width=w, color=OI["sky"], edgecolor="#222222", lw=0.30, label="Qwen-32B (lp)")
-    ax_c.bar(xc + 1.5 * w, [g[5] for g in groups_c], width=w, color=OI["vermilion"], edgecolor="#222222", lw=0.30, label="Qwen-7B (lp)")
-    ax_c.bar([3 + 2.5 * w], [groups_c[3][6]], width=w, color=OI["purple"], edgecolor="#222222", lw=0.30, label="Gemini 3.5 F.")
+    w = 0.118
+    ax_c.bar(xc - 3.0 * w, [g[1] for g in groups_c], width=w, color=OI["blue"], edgecolor="#222222", lw=0.28, label="Ensemble")
+    ax_c.bar(xc - 2.0 * w, [g[2] for g in groups_c], width=w, color=OI["green"], edgecolor="#222222", lw=0.28, label="MG-27B (lp)")
+    ax_c.bar(xc - 1.0 * w, [g[3] for g in groups_c], width=w, color=OI["orange"], edgecolor="#222222", lw=0.28, label="MG-4B (lp)")
+    ax_c.bar(xc + 0.0 * w, [g[4] for g in groups_c], width=w, color="#F0C080", edgecolor="#222222", lw=0.28, label="MG-4B (vb)")
+    ax_c.bar(xc + 1.0 * w, [g[5] for g in groups_c], width=w, color=OI["sky"], edgecolor="#222222", lw=0.28, label="Qwen-32B (lp)")
+    ax_c.bar(xc + 2.0 * w, [g[6] for g in groups_c], width=w, color=OI["vermilion"], edgecolor="#222222", lw=0.28, label="Qwen-7B (lp)")
+    ax_c.bar([3 + 3.0 * w], [groups_c[3][7]], width=w, color=OI["purple"], edgecolor="#222222", lw=0.28, label="Gemini 3.5 F.")
     ax_c.axhline(0.5, color="#888888", lw=0.6, ls=":")
     ax_c.set_xticks(xc, [g[0] for g in groups_c], fontsize=4.3)
     ax_c.set_ylabel("AUROC")
-    ax_c.set_ylim(0.35, 1.14)
+    ax_c.set_ylim(0.35, 1.18)
     ax_c.grid(axis="y", color="#EAEAEA", lw=0.5)
-    ax_c.legend(frameon=False, ncol=2, loc="upper left", fontsize=3.15, handlelength=0.7, columnspacing=0.4)
+    ax_c.legend(frameon=False, ncol=2, loc="upper left", fontsize=2.95, handlelength=0.7, columnspacing=0.38)
     ax_c.set_title("c", loc="left", fontweight="bold", fontsize=9, x=-0.18)
     ax_c.spines["top"].set_visible(False); ax_c.spines["right"].set_visible(False)
 

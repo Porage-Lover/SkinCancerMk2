@@ -278,6 +278,32 @@ def main() -> int:
         sub120_d["p_mal_dermfm_zero"].to_numpy(dtype=np.float64),
     )
 
+    # Exact 27B/32B scaling & logit-saturation diagnostics (modality Simpson's paradox vs. conservatism)
+    scaling_diag: dict[str, Any] = {}
+    for tag in tags:
+        sub_d = pool.merge(vpreds[vpreds["model_tag"] == tag], on="lesion_uid", how="inner")
+        lp = sub_d["p_logprob"].to_numpy(dtype=np.float64)
+        diff = (sub_d["logp_yes"] - sub_d["logp_no"]).to_numpy(dtype=np.float64)
+        mod_aucs: dict[str, float] = {}
+        for m_val in ("clinical", "paired", "dermoscopic"):
+            ms = sub_d[sub_d["modality"] == m_val]
+            if len(ms) > 0 and ms["malignancy_binary"].nunique() == 2:
+                mod_aucs[m_val] = float(roc_auc_score(ms["malignancy_binary"], ms["p_logprob"]))
+        scaling_diag[tag] = {
+            "n": int(len(sub_d)),
+            "overall_logprob_auroc": float(roc_auc_score(sub_d["malignancy_binary"], lp)),
+            "modality_logprob_auroc": mod_aucs,
+            "verbal_biopsy_call_rate": float(sub_d["biopsy_recommended"].mean()),
+            "mean_logprob": float(np.mean(lp)),
+            "median_logprob": float(np.median(lp)),
+            "sat_extreme_ge099_or_le001": float(np.mean((lp >= 0.99) | (lp <= 0.01))),
+            "sat_ge099": float(np.mean(lp >= 0.99)),
+            "sat_le001": float(np.mean(lp <= 0.01)),
+            "logit_diff_median": float(np.median(diff)),
+            "logit_diff_iqr": float(np.percentile(diff, 75) - np.percentile(diff, 25)),
+            "logit_diff_std": float(np.std(diff)),
+        }
+
     out: dict[str, Any] = {
         "reference_model_col": ref_col,
         "model_tags": tags,
@@ -285,6 +311,7 @@ def main() -> int:
         "nested_120_4way": {},
         "acral_113_cvplus_tail_diagnostic": acral_cvplus_diag,
         "medgemma_acral_cvplus_diagnostic": medgemma_acral_diag,
+        "scaling_diagnostics": scaling_diag,
         "canonical_dermfm_vs_gemini_120_delong_p": float(dl_dz_fl["p_value"]),
     }
     if bf16_audit is not None:

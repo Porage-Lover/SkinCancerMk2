@@ -345,6 +345,35 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("eg_fst_5_sens", f"{100*eg['FST_IV_VI']['routed']['audit_5pct']['sensitivity_mean']:.2f}"),
         ("eg_fst_10_sens", f"{100*eg['FST_IV_VI']['routed']['audit_10pct']['sensitivity_mean']:.2f}"),
         ("eg_fst_20_sens", f"{100*eg['FST_IV_VI']['routed']['audit_20pct']['sensitivity_mean']:.2f}"),
+        # Internal Tier-A high-ESS positive control + shifted gate diagnostics
+        ("eg_ta_pos_ess_pct", f"{100*tav['high_ess_positive_control_milk10k_test']['ess_ratio_all']:.1f}%"),
+        ("eg_ta_pos_abst", f"{100*tav['high_ess_positive_control_milk10k_test']['wcp_label_free']['abstention_rate']:.2f}%"),
+        ("eg_ta_d7_ess_pct", f"{100*tav['wcp']['ess_ratio_all']:.1f}%"),
+        ("eg_ta_d7_abst", f"{100*tav['wcp']['wcp_label_free']['abstention_rate']:.2f}%"),
+    ])
+
+    # Component ablation at 10% audit (isolating alpha0=0.01 vs AIPW+sqrt+Bank)
+    ca = sc["eg_dr_aci_component_ablation_10pct"]
+    checks.extend([
+        ("ca_pooled_a05_bank_spec", f"{100*ca['TIER_B_POOLED']['aipw_sqrt_bank_a005']['effective_specificity_mean']:.2f}"),
+        ("ca_pooled_a05_bank_frz", f"{ca['TIER_B_POOLED']['aipw_sqrt_bank_a005']['max_consecutive_freeze_mean']:.1f}"),
+        ("ca_ddi2_a05_bank_sd", f"{100*ca['DDI2']['aipw_sqrt_bank_a005']['sensitivity_sd']:.2f}%"),
+        ("ca_ddi2_a05_bank_spec", f"{100*ca['DDI2']['aipw_sqrt_bank_a005']['effective_specificity_mean']:.2f}"),
+        ("ca_ddi2_a05_bank_frz", f"{ca['DDI2']['aipw_sqrt_bank_a005']['max_consecutive_freeze_mean']:.1f}"),
+        ("ca_ddi2_a01_nb_sens", f"{100*ca['DDI2']['aipw_sqrt_a001_nobank']['sensitivity_mean']:.2f}%"),
+    ])
+
+    # 27B / 32B modality Simpson's paradox vs biopsy conservatism diagnostics
+    sdg = vm["scaling_diagnostics"]
+    checks.extend([
+        ("sd_mg4_sat", f"{100*sdg['medgemma_4b_it']['sat_extreme_ge099_or_le001']:.1f}%"),
+        ("sd_mg27_sat", f"{100*sdg['medgemma_27b_it']['sat_extreme_ge099_or_le001']:.1f}%"),
+        ("sd_mg27_clin", f"{sdg['medgemma_27b_it']['modality_logprob_auroc']['clinical']:.3f}"),
+        ("sd_mg27_pair", f"{sdg['medgemma_27b_it']['modality_logprob_auroc']['paired']:.3f}"),
+        ("sd_mg27_derm", f"{sdg['medgemma_27b_it']['modality_logprob_auroc']['dermoscopic']:.3f}"),
+        ("sd_q7_vb_pos", f"{100*sdg['qwen2_5_vl_7b']['verbal_biopsy_call_rate']:.1f}%"),
+        ("sd_q32_vb_pos", f"{100*sdg['qwen2_5_vl_32b']['verbal_biopsy_call_rate']:.1f}%"),
+        ("sd_q32_sat", f"{100*sdg['qwen2_5_vl_32b']['sat_extreme_ge099_or_le001']:.1f}%"),
     ])
 
     # Phase 4: Category-routed RAG v2 & MedSAM 869/877

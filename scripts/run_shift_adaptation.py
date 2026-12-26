@@ -155,6 +155,20 @@ def main() -> int:
             audit_rate=ar, delay=10, n_perms=20, seed=42, variance_scale_step=True,
             use_online_target_bank=True, min_target_mal_for_bank=20,
         )
+    milk_test = bp[
+        (bp["source_dataset"].str.lower() == "milk10k") & (bp["split"] == "test")
+    ].reset_index(drop=True)
+    tier_a_high_ess_ctrl = evaluate_wcp_on_target(
+        milk_cal, milk_test, alpha_fn=0.05, alpha_fp=0.15, n_splits=5, seed=42
+    )
+    print(
+        f"  [Tier-A +Ctrl] MILK10k cal->test: dom_AUC={tier_a_high_ess_ctrl['domain_clf_auroc']:.3f} "
+        f"ESS={tier_a_high_ess_ctrl['ess_source_all']:.1f} ({100*tier_a_high_ess_ctrl['ess_ratio_all']:.1f}%) "
+        f"WCP_abst={100*tier_a_high_ess_ctrl['wcp_label_free']['abstention_rate']:.2f}% "
+        f"sens={100*tier_a_high_ess_ctrl['wcp_label_free']['sensitivity']:.2f}% "
+        f"spec={100*tier_a_high_ess_ctrl['wcp_label_free']['specificity']:.2f}%",
+        flush=True,
+    )
     tier_a_val: dict[str, Any] = {
         "source_cohort": "milk10k_cal",
         "n_source": int(len(milk_cal)),
@@ -162,6 +176,7 @@ def main() -> int:
         "n_target": int(len(derm7_eval)),
         "n_target_mal": int(derm7_eval["malignancy_binary"].sum()),
         "wcp": tier_a_wcp,
+        "high_ess_positive_control_milk10k_test": tier_a_high_ess_ctrl,
         "ipw_10pct_std": tier_a_ipw10,
         "dr_10pct_no_bank": tier_a_dr10_nobank,
         **tier_a_dr_bank,
@@ -246,6 +261,38 @@ def main() -> int:
                 flush=True,
             )
 
+    # --- Component ablation on TIER_B_POOLED, DDI, DDI2 (audit_rate=0.10, delay=10, n_perms=20) ---
+    print("\n=== Component Ablation (10% audit, d=10, n_perms=20) ===", flush=True)
+    comp_ablation: dict[str, Any] = {}
+    for name in ("TIER_B_POOLED", "DDI", "DDI2"):
+        tdf = targets[name]
+        ab = {
+            "ipw_baseline_a005": aci_feedback_results[name]["ipw_audit_10pct"],
+            "aipw_only_a005": run_dr_aci_simulation(
+                tier_a_cal, tdf, alpha0=0.05, gamma=0.01, audit_rate=0.10, delay=10,
+                n_perms=20, seed=42, variance_scale_step=False, use_online_target_bank=False,
+            ),
+            "aipw_sqrt_a005": run_dr_aci_simulation(
+                tier_a_cal, tdf, alpha0=0.05, gamma=0.01, audit_rate=0.10, delay=10,
+                n_perms=20, seed=42, variance_scale_step=True, use_online_target_bank=False,
+            ),
+            "aipw_sqrt_bank_a005": run_dr_aci_simulation(
+                tier_a_cal, tdf, alpha0=0.05, gamma=0.01, audit_rate=0.10, delay=10,
+                n_perms=20, seed=42, variance_scale_step=True, use_online_target_bank=True,
+            ),
+            "aipw_sqrt_a001_nobank": eg_dr_results[name]["dr_aci_no_bank_10pct"],
+            "full_dr_bank_a001": eg_dr_results[name]["dr_aci_bank_standalone"]["audit_10pct"],
+        }
+        comp_ablation[name] = ab
+        print(f"  [{name}]", flush=True)
+        for ak, av in ab.items():
+            frz_s = f"{av['max_consecutive_freeze_mean']:5.1f}" if "max_consecutive_freeze_mean" in av else "  N/A"
+            print(
+                f"    {ak:22s}: sens={100*av['sensitivity_mean']:6.2f}±{100*av['sensitivity_sd']:4.2f}% "
+                f"eff_sp={100*av['effective_specificity_mean']:5.2f}% frz={frz_s}",
+                flush=True,
+            )
+
     stats = json.loads(PAPER_STATS_PATH.read_text(encoding="utf-8"))
     stats["shift_conformal_adaptation"] = {
         "n_tier_a_cal": int(len(tier_a_cal)),
@@ -259,6 +306,7 @@ def main() -> int:
         "clipped_vs_unclipped_bias_check": clip_bias_check,
         "tier_a_internal_controller_validation": tier_a_val,
         "ess_gated_dr_aci_by_target": eg_dr_results,
+        "eg_dr_aci_component_ablation_10pct": comp_ablation,
         "eg_dr_aci_config": {
             "ess_ratio_threshold": 0.10,
             "ess_count_threshold": 100.0,
