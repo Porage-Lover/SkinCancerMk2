@@ -249,12 +249,35 @@ def _recompute_dataset_accounting_and_extras() -> None:
     stats["dataset_accounting"]["by_dataset_clean_eval"] = by_ds_clean
     stats["dataset_accounting"]["total_clean_eval"] = tot_clean
 
-    # Refresh reader_study_pool_120 (Nested-120) ground-truth malignant counts cleanly (57/63 post-MRA-MIDAS repair)
+    # Refresh reader_study_pool_120 (Nested-120) ground-truth malignant counts cleanly (57/63 post-MRA-MIDAS repair) + blocks_3x40 (D7 fix)
     pool500_sync = pd.read_parquet(PROCESSED / "vlm500_pool.parquet")
     n120_sync = pool500_sync[pool500_sync["in_gemini120"] == True]  # noqa: E712
     if len(n120_sync) == 120:
         stats["dataset_accounting"]["reader_study_pool_120"]["n_malignant"] = int(n120_sync["malignancy_binary"].sum())
         stats["dataset_accounting"]["reader_study_pool_120"]["n_benign"] = int((n120_sync["malignancy_binary"] == 0).sum())
+        mp120_path = ROOT / "data" / "study_cache" / "master_pool.json"
+        if mp120_path.exists():
+            mp120_list = json.loads(mp120_path.read_text(encoding="utf-8"))
+            gt_120 = dict(zip(n120_sync["lesion_uid"].astype(str), n120_sync["malignancy_binary"].astype(int)))
+            blk_list = []
+            for b_id in range(3):
+                b_items = [c for c in mp120_list if int(c.get("block_id", b_id)) == b_id]
+                if len(b_items) != 40:
+                    b_items = mp120_list[b_id * 40 : (b_id + 1) * 40]
+                b_mal = sum(int(gt_120[str(c["lesion_uid"])]) for c in b_items)
+                b_fst = [c for c in b_items if str(c.get("fst_stratum", "")) == "FST_IV_VI"]
+                b_acr = [c for c in b_items if str(c.get("anatomical_domain", "")) == "ACRAL_GLABROUS"]
+                blk_list.append({
+                    "block_id": b_id,
+                    "n": len(b_items),
+                    "n_malignant": int(b_mal),
+                    "n_benign": int(len(b_items) - b_mal),
+                    "n_fst_iv_vi": len(b_fst),
+                    "n_fst_iv_vi_mal": sum(int(gt_120[str(c["lesion_uid"])]) for c in b_fst),
+                    "n_acral": len(b_acr),
+                    "n_acral_mal": sum(int(gt_120[str(c["lesion_uid"])]) for c in b_acr),
+                })
+            stats["dataset_accounting"]["reader_study_pool_120"]["blocks_3x40"] = blk_list
 
     # Refresh ablations.missing_metadata_masking on repaired ablation_missing_metadata.parquet (M6 fix)
     ab_p = PROCESSED / "ablation_missing_metadata.parquet"
@@ -311,35 +334,32 @@ def _recompute_dataset_accounting_and_extras() -> None:
     tier_b_ds = {"mra_midas", "ddi", "ddi2"}
     tb_cal = cal_df[cal_df["source_dataset"].isin(tier_b_ds)].copy()
 
-    # 2a. Equal-Logit Pareto sweep (alpha_fn = 0.01..0.20)
+    # 2a. Equal-Logit Pareto sweep (alpha_fn = 0.01..0.20) using strict per-archive 50% site calibration (M2 fix)
+    all_archives = ["milk10k", "bald", "derm7pt", "pad_ufes_20", "mra_midas", "ddi", "ddi2"]
     pareto_rows = []
     for alpha_fn in [0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.10, 0.12, 0.15, 0.18, 0.20]:
-        cal_m = MondrianConformalCalibrator(alpha_fn=alpha_fn, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=True)
-        cal_m.fit(
-            cal_df["p_eq"].to_numpy(float),
-            cal_df["malignancy_binary"].to_numpy(int),
-            [Modality(str(x)) for x in cal_df["modality"]],
-            [AnatomicalDomain(str(x)) for x in cal_df["anatomical_domain"]],
-            _fst_list(cal_df),
-        )
-        cal_m.fit_cross_conformal_cv_plus(
-            tb_cal["p_eq"].to_numpy(float),
-            tb_cal["malignancy_binary"].to_numpy(int),
-            tb_cal["patient_uid"].astype(str).tolist(),
-            [Modality(str(x)) for x in tb_cal["modality"]],
-            [AnatomicalDomain(str(x)) for x in tb_cal["anatomical_domain"]],
-            _fst_list(tb_cal),
-            only_underpowered_below=19,
-        )
+        site_cals_p: dict[str, MondrianConformalCalibrator] = {}
+        for ds in all_archives:
+            csub = cal_df[cal_df["source_dataset"] == ds]
+            cm_ds = MondrianConformalCalibrator(alpha_fn=alpha_fn, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=True)
+            cm_ds.fit(
+                csub["p_eq"].to_numpy(float),
+                csub["malignancy_binary"].to_numpy(int),
+                [Modality(str(x)) for x in csub["modality"]],
+                [AnatomicalDomain(str(x)) for x in csub["anatomical_domain"]],
+                _fst_list(csub),
+            )
+            site_cals_p[ds] = cm_ds
         # Evaluate per subgroup
         mods = [Modality(str(x)) for x in test_df["modality"]]
         doms = [AnatomicalDomain(str(x)) for x in test_df["anatomical_domain"]]
         fsts = _fst_list(test_df)
+        ds_arr = test_df["source_dataset"].astype(str).to_numpy()
         ps = test_df["p_eq"].to_numpy(float)
         ys = test_df["malignancy_binary"].to_numpy(int)
         disch = np.zeros(len(test_df), dtype=bool)
         for i in range(len(test_df)):
-            res = cal_m.predict(float(ps[i]), mods[i], doms[i], fsts[i])
+            res = site_cals_p[ds_arr[i]].predict(float(ps[i]), mods[i], doms[i], fsts[i])
             disch[i] = res.prediction_set == ["benign"]
         for grp_name, gmask in [
             ("OVERALL", np.ones(len(test_df), dtype=bool)),
@@ -420,29 +440,25 @@ def _recompute_dataset_accounting_and_extras() -> None:
             "dermfm_zero_auroc": float(roc_auc_score(s_ds["malignancy_binary"], s_ds["p_dz"])),
         }
 
-    # Exact Equal-Logit missed cancer histology on test_df (base conformal)
-    cal_m05 = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=True)
-    cal_m05.fit(
-        cal_df["p_eq"].to_numpy(float),
-        cal_df["malignancy_binary"].to_numpy(int),
-        [Modality(str(x)) for x in cal_df["modality"]],
-        [AnatomicalDomain(str(x)) for x in cal_df["anatomical_domain"]],
-        _fst_list(cal_df),
-    )
-    cal_m05.fit_cross_conformal_cv_plus(
-        tb_cal["p_eq"].to_numpy(float),
-        tb_cal["malignancy_binary"].to_numpy(int),
-        tb_cal["patient_uid"].astype(str).tolist(),
-        [Modality(str(x)) for x in tb_cal["modality"]],
-        [AnatomicalDomain(str(x)) for x in tb_cal["anatomical_domain"]],
-        _fst_list(tb_cal),
-        only_underpowered_below=19,
-    )
+    # Exact Equal-Logit missed cancer histology on test_df (strict per-archive 50% site calibration, M2 fix)
+    site_cals_05: dict[str, MondrianConformalCalibrator] = {}
+    for ds in all_archives:
+        csub = cal_df[cal_df["source_dataset"] == ds]
+        cm_ds = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=True)
+        cm_ds.fit(
+            csub["p_eq"].to_numpy(float),
+            csub["malignancy_binary"].to_numpy(int),
+            [Modality(str(x)) for x in csub["modality"]],
+            [AnatomicalDomain(str(x)) for x in csub["anatomical_domain"]],
+            _fst_list(csub),
+        )
+        site_cals_05[ds] = cm_ds
     mods = [Modality(str(x)) for x in test_df["modality"]]
     doms = [AnatomicalDomain(str(x)) for x in test_df["anatomical_domain"]]
     fsts = _fst_list(test_df)
+    ds_t = test_df["source_dataset"].astype(str).to_numpy()
     ps_t = test_df["p_eq"].to_numpy(float)
-    disch_eq = np.array([cal_m05.predict(float(ps_t[i]), mods[i], doms[i], fsts[i]).prediction_set == ["benign"] for i in range(len(test_df))])
+    disch_eq = np.array([site_cals_05[ds_t[i]].predict(float(ps_t[i]), mods[i], doms[i], fsts[i]).prediction_set == ["benign"] for i in range(len(test_df))])
     fn_df = test_df[(test_df["malignancy_binary"] == 1) & disch_eq]
 
     stats["option_a_v2_stats"]["ak_harmonization_sensitivity"] = ak_sens
@@ -462,53 +478,41 @@ def _recompute_dataset_accounting_and_extras() -> None:
         "tier_a_cal_prevalence": float(cal_df[~cal_df["source_dataset"].isin(tier_b_ds)]["malignancy_binary"].mean()),
     }
 
-    # 3. Recompute low-shot static external calibration curve on PRIMARY Equal-Logit (M1+M5 unified zero-shot fallback)
+    # 3. Recompute low-shot static external calibration curve on PRIMARY Equal-Logit (M1 fix: ZERO stratum-switching splice!)
+    # Consistently holds fst_stratified_dermoscopy_enabled=True on strictly local external draws (n=0..50%),
+    # AND archives disconnected zero-shot Tier-A pooled fallback (fst_derm=False, identical to Table 2a) separately.
     rng = np.random.default_rng(42)
     ta_cal = cal_df[~cal_df["source_dataset"].isin(tier_b_ds)].copy()
     tb_all = clean_df[clean_df["split"].isin(["cal", "test"]) & in_scope_mask & clean_df["source_dataset"].isin(tier_b_ds)].copy()
     wcp_targets = stats["shift_conformal_adaptation"]["wcp_by_target"]
     low_shot: dict[str, Any] = {}
     for budget_key, n_b in [("0", 0), ("25", 25), ("50", 50), ("100", 100), ("200", 200), ("50pct", -1)]:
-        if n_b == 0:
-            # Exact unified zero-shot fallback matching Table 2a (shift_conformal.evaluate_wcp_on_target)
-            uw_mra = wcp_targets["MRA_MIDAS"]["unweighted_zero_shot"]
-            uw_fst = wcp_targets["FST_IV_VI"]["unweighted_zero_shot"]
-            low_shot["0"] = {
-                "mean_actual_n_cal": 0.0,
-                "cohorts": {
-                    "MRA_MIDAS": {
-                        "sensitivity_mean": float(uw_mra["sensitivity"]),
-                        "sensitivity_sd": 0.0,
-                        "specificity_mean": float(uw_mra["specificity"]),
-                        "specificity_sd": 0.0,
-                    },
-                    "FST_IV_VI": {
-                        "sensitivity_mean": float(uw_fst["sensitivity"]),
-                        "sensitivity_sd": 0.0,
-                        "specificity_mean": float(uw_fst["specificity"]),
-                        "specificity_sd": 0.0,
-                    },
-                },
-            }
-            continue
         mra_sens, mra_spec, fst_sens, fst_spec, actual_ns = [], [], [], [], []
         pats = tb_all["patient_uid"].astype(str).unique()
-        for draw in range(20):
-            perm = rng.permutation(pats)
-            target_n = len(tb_all) // 2 if n_b == -1 else n_b
-            chosen_p = []
-            cnt = 0
-            pat_counts = tb_all["patient_uid"].astype(str).value_counts().to_dict()
-            for pt in perm:
-                chosen_p.append(pt)
-                cnt += pat_counts[pt]
-                if cnt >= target_n:
-                    break
-            chosen_set = set(chosen_p)
-            ext_c = tb_all[tb_all["patient_uid"].astype(str).isin(chosen_set)]
-            ev_sub = tb_all[~tb_all["patient_uid"].astype(str).isin(chosen_set)]
-            cal_sub = pd.concat([ta_cal, ext_c], ignore_index=True)
-            actual_ns.append(len(ext_c))
+        n_draws = 1 if n_b == 0 else 20
+        for draw in range(n_draws):
+            if n_b == 0:
+                # Constant fst_stratified_dermoscopy_enabled=True with 0 external samples (pure Tier-A FST-stratified)
+                cal_sub = ta_cal
+                ev_sub = tb_all
+                actual_ns.append(0)
+            else:
+                perm = rng.permutation(pats)
+                target_n = len(tb_all) // 2 if n_b == -1 else n_b
+                chosen_p = []
+                cnt = 0
+                pat_counts = tb_all["patient_uid"].astype(str).value_counts().to_dict()
+                for pt in perm:
+                    chosen_p.append(pt)
+                    cnt += pat_counts[pt]
+                    if cnt >= target_n:
+                        break
+                chosen_set = set(chosen_p)
+                ext_c = tb_all[tb_all["patient_uid"].astype(str).isin(chosen_set)]
+                ev_sub = tb_all[~tb_all["patient_uid"].astype(str).isin(chosen_set)]
+                # Pure local external site calibration (no Tier-A PAD-UFES-20 pooling!)
+                cal_sub = ext_c
+                actual_ns.append(len(ext_c))
             cm = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=True)
             cm.fit(
                 cal_sub["p_eq"].to_numpy(float),
@@ -550,6 +554,10 @@ def _recompute_dataset_accounting_and_extras() -> None:
             },
         }
     stats["tier_b_conformal_transfer_and_adaptation"]["low_shot_adaptation_curve"] = low_shot
+    stats["tier_b_conformal_transfer_and_adaptation"]["zero_shot_tier_a_pooled_fallback"] = {
+        "MRA_MIDAS": wcp_targets["MRA_MIDAS"]["unweighted_zero_shot"],
+        "FST_IV_VI": wcp_targets["FST_IV_VI"]["unweighted_zero_shot"],
+    }
 
     STATS_PATH.write_text(json.dumps(stats, indent=2), encoding="utf-8")
     print("Saved refreshed dataset_accounting, clean_eval, ablation_missing_metadata, conformal_pareto_equal_logit.csv, ak_harmonization_sensitivity, low_shot_adaptation_curve, and equal_logit_diagnostics!")

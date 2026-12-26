@@ -42,6 +42,27 @@ def _fst_list(df: pd.DataFrame) -> list[FSTStratum]:
     ]
 
 
+def _cluster_boot_p(
+    y: np.ndarray, s1: np.ndarray, s2: np.ndarray, groups: np.ndarray, n_boot: int = 2000, seed: int = 42
+) -> float:
+    """Two-sided paired patient-cluster bootstrap P-value for AUROC difference (s1 vs s2)."""
+    rng = np.random.default_rng(seed)
+    uniq = np.unique(groups)
+    g_idx = {g: np.where(groups == g)[0] for g in uniq}
+    diffs = []
+    for _ in range(n_boot):
+        samp = rng.choice(uniq, size=len(uniq), replace=True)
+        idx = np.concatenate([g_idx[g] for g in samp])
+        yb = y[idx]
+        if yb.min() == yb.max():
+            continue
+        diffs.append(float(roc_auc_score(yb, s1[idx]) - roc_auc_score(yb, s2[idx])))
+    arr = np.asarray(diffs, dtype=float)
+    p_lo = float((np.sum(arr <= 0.0) + 1.0) / (len(arr) + 1.0))
+    p_hi = float((np.sum(arr >= 0.0) + 1.0) / (len(arr) + 1.0))
+    return float(min(1.0, 2.0 * min(p_lo, p_hi)))
+
+
 def _vovk_q(scores: np.ndarray, alpha: float) -> float:
     n = len(scores)
     if n == 0:
@@ -306,10 +327,11 @@ def main() -> None:
         "ACRAL_GLABROUS": (test_df["anatomical_domain"] == "ACRAL_GLABROUS").to_numpy(),
     }
 
-    tb_cal = cal_df[cal_df["source_dataset"].isin(tier_b_ds)].copy()
     cal_mel = cal_df[(cal_df["malignancy_binary"] == 1) & (cal_df["dx_11class"] == "mel")]
+    all_archives = ["milk10k", "bald", "derm7pt", "pad_ufes_20", "mra_midas", "ddi", "ddi2"]
 
     table1_matched: dict[str, Any] = {}
+    per_archive_site_conformal: dict[str, Any] = {}
     for m_key, col in [
         ("dermfm_zero_m749", "p_dermfm_zero_m749"),
         ("dermlip_panderm_m749", "p_dermlip_panderm_m749"),
@@ -317,29 +339,28 @@ def main() -> None:
         ("equal_logit_primary", "p_eq"),
         ("val_logistic_stack", "p_stack"),
     ]:
-        cal_m = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=True)
-        cal_m.fit(
-            cal_df[col].to_numpy(float),
-            cal_df["malignancy_binary"].to_numpy(int),
-            [Modality(str(x)) for x in cal_df["modality"]],
-            [AnatomicalDomain(str(x)) for x in cal_df["anatomical_domain"]],
-            _fst_list(cal_df),
-        )
-        cal_m.fit_cross_conformal_cv_plus(
-            tb_cal[col].to_numpy(float),
-            tb_cal["malignancy_binary"].to_numpy(int),
-            tb_cal["patient_uid"].astype(str).tolist(),
-            [Modality(str(x)) for x in tb_cal["modality"]],
-            [AnatomicalDomain(str(x)) for x in tb_cal["anatomical_domain"]],
-            _fst_list(tb_cal),
-            only_underpowered_below=19,
-        )
+        # Strict per-archive 50% site calibration (M2 fix): each of 7 clinics calibrated strictly on its own
+        # local calibration split using exact Vovk quantiles (zero cross-archive pooling, zero pseudo-CV+!).
+        site_cals: dict[str, MondrianConformalCalibrator] = {}
+        for ds in all_archives:
+            csub = cal_df[cal_df["source_dataset"] == ds]
+            cm_ds = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=True)
+            cm_ds.fit(
+                csub[col].to_numpy(float),
+                csub["malignancy_binary"].to_numpy(int),
+                [Modality(str(x)) for x in csub["modality"]],
+                [AnatomicalDomain(str(x)) for x in csub["anatomical_domain"]],
+                _fst_list(csub),
+            )
+            site_cals[ds] = cm_ds
+
         q_mel = _vovk_q(1.0 - cal_mel[col].to_numpy(float), 0.05)
 
         disch0, abst0, disch_fl, abst_fl = [], [], [], []
         for (_, r), fst in zip(test_df.iterrows(), _fst_list(test_df)):
             p = float(r[col])
-            res = cal_m.predict(p, Modality(str(r["modality"])), AnatomicalDomain(str(r["anatomical_domain"])), fst)
+            ds = str(r["source_dataset"])
+            res = site_cals[ds].predict(p, Modality(str(r["modality"])), AnatomicalDomain(str(r["anatomical_domain"])), fst)
             in_mal0 = (1.0 - p) <= res.q_hat_malignant
             in_ben0 = p <= res.q_hat_benign
             disch0.append(in_ben0 and not in_mal0)
@@ -353,6 +374,26 @@ def main() -> None:
         d1 = np.asarray(disch_fl, dtype=bool)
         a1 = np.asarray(abst_fl, dtype=bool)
         s_all = test_df[col].to_numpy(float)
+
+        if m_key == "equal_logit_primary":
+            for ds in all_archives:
+                dm = (test_df["source_dataset"].to_numpy() == ds)
+                yd = y_test[dm]
+                nm_d, nb_d, nt_d = int((yd == 1).sum()), int((yd == 0).sum()), int(dm.sum())
+                fn_d = int(((yd == 1) & d0[dm]).sum())
+                tn_d = int(((yd == 0) & d0[dm]).sum())
+                per_archive_site_conformal[ds] = {
+                    "n_test": nt_d,
+                    "n_mal": nm_d,
+                    "n_ben": nb_d,
+                    "auroc": float(roc_auc_score(yd, s_all[dm])),
+                    "sensitivity": float(1.0 - fn_d / max(1, nm_d)),
+                    "fn": fn_d,
+                    "specificity": float(tn_d / max(1, nb_d)),
+                    "tn": tn_d,
+                    "abstention_rate": float(a0[dm].mean()),
+                    "referral_burden": float((nt_d - fn_d - tn_d) / nt_d),
+                }
         g_all = test_df["patient_uid"].astype(str).to_numpy()
         is_mel = (y_test == 1) & (test_df["dx_11class"].astype(str).to_numpy() == "mel")
 
@@ -416,15 +457,26 @@ def main() -> None:
             "stratified_melanoma": strat_mel,
         }
 
-    # 2. Primary Hypothesis Family A: Equal-Logit vs Standalone DermFM-Zero (Holm-Bonferroni across 6 cohorts)
+    # 2. Primary Hypothesis Family A: Equal-Logit vs Standalone DermFM-Zero (DeLong + patient-cluster bootstrap Holm across 6 cohorts)
+    g_test = test_df["patient_uid"].astype(str).to_numpy()
     eq_vs_fm_raw_p = {}
+    eq_vs_fm_boot_raw_p = {}
     for ck, cm in cohorts_mask.items():
         eq_vs_fm_raw_p[ck] = _delong_two_sample_p(
             y_test[cm],
             test_df.loc[cm, "p_eq"].to_numpy(float),
             test_df.loc[cm, "p_dermfm_zero_m749"].to_numpy(float),
         )
+        eq_vs_fm_boot_raw_p[ck] = _cluster_boot_p(
+            y_test[cm],
+            test_df.loc[cm, "p_eq"].to_numpy(float),
+            test_df.loc[cm, "p_dermfm_zero_m749"].to_numpy(float),
+            g_test[cm],
+            n_boot=2000,
+            seed=42,
+        )
     eq_vs_fm_holm = _holm_adjust(eq_vs_fm_raw_p)
+    eq_vs_fm_boot_holm = _holm_adjust(eq_vs_fm_boot_raw_p)
 
     # 3. Equal-Logit Prevalence-Adjusted DCA (Unprotected Conformal vs Melanoma-Safe Floor vs Prior-Shifted Risk)
     eq_ov0 = table1_matched["equal_logit_primary"]["cohorts"]["OVERALL"]["conformal_site_cal"]
@@ -572,6 +624,7 @@ def main() -> None:
             s_arr = gem_s[k] if k in gem_s else score_cols[k][cm]
             ci_lo, ci_hi = _cluster_boot_ci(yc, s_arr, gc, n_boot=1000, seed=42)
             p_raw = None if k == "equal_logit_primary" else _delong_two_sample_p(yc, ref_s, s_arr)
+            p_boot = None if k == "equal_logit_primary" else _cluster_boot_p(yc, ref_s, s_arr, gc, n_boot=2000, seed=42)
             if p_raw is not None and k not in ("val_logistic_stack", "dermfm_zero"):
                 raw_p_family[k] = p_raw
             c_dict[k] = {
@@ -581,6 +634,7 @@ def main() -> None:
                 "auprc": float(average_precision_score(yc, s_arr)),
                 "n_unique_scores": int(len(np.unique(np.round(s_arr, 6)))),
                 "delong_p_vs_equal_logit": p_raw,
+                "cluster_boot_p_vs_equal_logit": p_boot,
                 "cv_split_conformal": _cv_split_conformal(s_arr, yc, gc, alpha=0.05),
             }
         # Holm-Bonferroni adjustment across VLM comparators within each cohort
@@ -589,8 +643,9 @@ def main() -> None:
             c_dict[k]["holm_p_vs_equal_logit"] = hp
         vlm_equal_ref[ck] = c_dict
 
-    # Also compute Holm-Bonferroni within each cohort for the 5 primary logprob VLMs specifically (clean 5-test family!)
+    # Also compute Holm-Bonferroni within each cohort for the 5 primary logprob VLMs (DeLong + patient-cluster bootstrap!)
     vlm_logprob5_holm: dict[str, dict[str, float]] = {}
+    vlm_logprob5_boot_holm: dict[str, dict[str, float]] = {}
     lp5_keys = [
         "qwen2_5_vl_3b_instruct_logprob",
         "qwen2_5_vl_7b_logprob",
@@ -601,7 +656,48 @@ def main() -> None:
     for ck in ("OVERALL_500", "TIER_B_EXTERNAL_303", "FST_IV_VI_218", "ACRAL_113", "NESTED_120"):
         keys_f = lp5_keys + (["gemini_3_5_flash_verbal", "gemini_3_5_flash_lite_verbal"] if ck == "NESTED_120" else [])
         raw_5 = {k: float(vlm_equal_ref[ck][k]["delong_p_vs_equal_logit"]) for k in keys_f}
+        boot_5 = {k: float(vlm_equal_ref[ck][k]["cluster_boot_p_vs_equal_logit"]) for k in keys_f}
         vlm_logprob5_holm[ck] = _holm_adjust(raw_5)
+        vlm_logprob5_boot_holm[ck] = _holm_adjust(boot_5)
+
+    # Single-view dermoscopy-only Equal-Logit sensitivity on VLM-500 (M4 fix) + VLM calibration & 5-vs-6 bounds (D11/M4)
+    sv_path = ROOT / "data/processed/vlm500_equal_logit_single_view.parquet"
+    single_view_sens: dict[str, Any] = {}
+    if sv_path.exists():
+        sv_df = pd.read_parquet(sv_path).set_index("lesion_uid").loc[pool500["lesion_uid"]]
+        for sn, sm in [
+            ("OVERALL_500", np.ones(len(sv_df), bool)),
+            ("PAIRED_139", sv_df["modality"].astype(str).str.lower().to_numpy() == "paired"),
+            ("TIER_B_EXTERNAL_303", sv_df["source_dataset"].isin(tier_b_ds).to_numpy()),
+            ("FST_IV_VI_218", (sv_df["fst_stratum"] == "FST_IV_VI").to_numpy()),
+            ("NESTED_120", sv_df["in_gemini120"].to_numpy(bool)),
+            ("NESTED_48_PAIRED", sv_df["in_gemini120"].to_numpy(bool) & (sv_df["modality"].astype(str).str.lower().to_numpy() == "paired")),
+        ]:
+            ys = sv_df.loc[sm, "malignancy_binary"].to_numpy(int)
+            single_view_sens[sn] = {
+                "dual_view_auroc": float(roc_auc_score(ys, sv_df.loc[sm, "p_eq_dual"])),
+                "single_view_auroc": float(roc_auc_score(ys, sv_df.loc[sm, "p_eq_single_view"])),
+            }
+
+    vlm_cal_and_bounds: dict[str, Any] = {}
+    for tag in ("qwen2_5_vl_3b_instruct", "qwen2_5_vl_7b", "qwen2_5_vl_32b", "medgemma_4b_it", "medgemma_27b_it"):
+        sub_v = vpreds[vpreds["model_tag"] == tag].set_index("lesion_uid").loc[pool500["lesion_uid"]]
+        p_lp = sub_v["p_logprob"].to_numpy(float)
+        py = np.exp(sub_v["logp_yes"].to_numpy(float))
+        pn = np.exp(sub_v["logp_no"].to_numpy(float))
+        mass = np.clip(py + pn, 0.0, 1.0)
+        rem = np.clip(1.0 - mass, 0.0, 1.0)
+        p_lo = np.where(y500 == 1, py / np.clip(py + pn + rem, 1e-12, None), (py + rem) / np.clip(py + pn + rem, 1e-12, None))
+        p_hi = np.where(y500 == 1, (py + rem) / np.clip(py + pn + rem, 1e-12, None), py / np.clip(py + pn + rem, 1e-12, None))
+        cm_v = _cal_metrics(y500, p_lp)
+        vlm_cal_and_bounds[tag] = {
+            "brier": cm_v["brier"],
+            "ece": cm_v["ece"],
+            "median_token_mass": float(np.median(mass)),
+            "min_token_mass": float(np.min(mass)),
+            "adv_auroc_low": float(roc_auc_score(y500, p_lo)),
+            "adv_auroc_high": float(roc_auc_score(y500, p_hi)),
+        }
 
     out_payload = {
         "matched_749_val_temperature": matched_val_temp,
@@ -609,11 +705,17 @@ def main() -> None:
         "val_oof_comparison": val_oof_comparison,
         "val_746_overlap_sensitivity": val_746_sensitivity,
         "table1_matched_749": table1_matched,
+        "per_archive_site_conformal": per_archive_site_conformal,
         "equal_logit_vs_dermfm_delong_raw_p": eq_vs_fm_raw_p,
         "equal_logit_vs_dermfm_holm_p": eq_vs_fm_holm,
+        "equal_logit_vs_dermfm_cluster_boot_raw_p": eq_vs_fm_boot_raw_p,
+        "equal_logit_vs_dermfm_cluster_boot_holm_p": eq_vs_fm_boot_holm,
         "equal_logit_dca": dca_eq,
         "vlm500_vs_equal_logit_primary": vlm_equal_ref,
         "vlm500_primary_logprob_holm_p": vlm_logprob5_holm,
+        "vlm500_primary_logprob_cluster_boot_holm_p": vlm_logprob5_boot_holm,
+        "vlm500_single_view_equal_logit_sensitivity": single_view_sens,
+        "vlm500_logprob_cal_and_token_bounds": vlm_cal_and_bounds,
     }
     stats["option_a_v2_stats"] = out_payload
     STATS_PATH.write_text(json.dumps(stats, indent=2), encoding="utf-8")

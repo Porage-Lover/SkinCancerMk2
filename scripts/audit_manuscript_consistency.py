@@ -103,7 +103,10 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("ak_sens_ddi_harm", f"{ak_s['ddi']['equal_logit_auroc_harmonized_ak1']:.4f}"),
         ("ak_sens_ddi2_harm", f"{ak_s['ddi2']['equal_logit_auroc_harmonized_ak1']:.4f}"),
         ("ak_sens_tb_harm", f"{ak_s['TIER_B_EXTERNAL']['equal_logit_auroc_harmonized_ak1']:.4f}"),
-        ("qwen32b_5tok_median", "99.9966%"),
+        ("t1_boot_holm_ov", f"{oa['equal_logit_vs_dermfm_cluster_boot_holm_p']['OVERALL']:.4f}"),
+        ("v500_sv_eq_ov", f"{oa['vlm500_single_view_equal_logit_sensitivity']['OVERALL_500']['single_view_auroc']:.4f}"),
+        ("v500_sv_eq_p139", f"{oa['vlm500_single_view_equal_logit_sensitivity']['PAIRED_139']['single_view_auroc']:.4f}"),
+        ("qwen32b_5tok_median", "99.9993%"),
     ])
 
     # Extended Data Table 1 per-dataset raw accounting
@@ -273,7 +276,8 @@ def main() -> int:
         for ext in (".pdf", ".png")
     }
     pdf_path = PAPER_DIR / "manuscript.pdf"
-    pdf_ok = pdf_path.exists() and pdf_path.stat().st_size > 100000
+    suppl_pdf_path = PAPER_DIR / "supplementary.pdf"
+    pdf_ok = pdf_path.exists() and pdf_path.stat().st_size > 100000 and suppl_pdf_path.exists() and suppl_pdf_path.stat().st_size > 20000
     pdf_missing_tokens: list[str] = []
     if pdf_ok:
         try:
@@ -283,15 +287,21 @@ def main() -> int:
             pdf_txt = "\n".join((p.extract_text() or "") for p in reader.pages)
             pdf_txt_norm = pdf_txt.replace("\u2212", "-").replace("–", "-")
             for tok in [
-                "0.8671", "-1.047", "0.1600", "79.19%", "93.64%", "20.43%", "95.91", "97.50",
-                "97.86", "0.0379", "0.0804", "0.8446", "0.7315", "0.6224", "0.0285",
-                "0.0010", "0.5127", "0.5567", "0.9382", "0.0284", "0.8636", "0.7302",
-                "99.9966%", "10,160", "8,051", "Extended Data Table 1",
+                "0.8671", "-1.047", "0.1600", "79.77%", "94.22%", "17.65%", "95.99", "32.71",
+                "95.22", "19.92", "1.14", "0.0060", "95.91", "97.50",
+                "97.86", "0.0379", "0.0804", "0.8446", "0.8436", "0.7315", "0.6224", "0.0285",
+                "0.0220", "0.0010", "0.5127", "0.5567", "0.9382", "0.0284", "0.8636", "0.7302",
+                "99.9993%", "10,160", "8,051", "Extended Data Table 1",
             ]:
                 if tok not in pdf_txt_norm:
                     pdf_missing_tokens.append(tok)
             if "Table 4: Extended Data Table 1" in pdf_txt_norm or "safety-guaranteed" in pdf_txt_norm.lower():
                 pdf_missing_tokens.append("REGRESSION_FOUND_IN_PDF")
+            s_reader = pypdf.PdfReader(str(suppl_pdf_path))
+            s_txt = "\n".join((p.extract_text() or "") for p in s_reader.pages)
+            for stok in ["0.8436", "0.5829", "99.9966%", "99.8393%", "61.81", "0.8965"]:
+                if stok not in s_txt:
+                    pdf_missing_tokens.append(f"SUPPL:{stok}")
         except Exception as exc:
             pdf_missing_tokens.append(f"pypdf_error:{exc}")
     pdf_extract_ok = pdf_ok and len(pdf_missing_tokens) == 0

@@ -421,7 +421,7 @@ def main() -> int:
                         "delta_auroc": float(dl_d["delta_auroc"]),
                         "delong_p": float(dl_d["p_value"]),
                     }
-            # Also Nested-120 paired subset (n=37) vs Gemini 3.5 Flash
+            # Also Nested-120 paired subset (n=48) vs Gemini 3.5 Flash
             sub120_p = j_dv[j_dv["in_gemini120"]].copy()
             n120_p_info: Optional[dict[str, Any]] = None
             if len(sub120_p) > 0 and sub120_p["malignancy_binary"].nunique() == 2:

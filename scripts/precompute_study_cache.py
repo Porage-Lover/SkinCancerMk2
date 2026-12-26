@@ -23,7 +23,7 @@ import requests
 
 load_dotenv()
 
-DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash"
 _ORIG_REQUESTS_POST = requests.post
 
 
