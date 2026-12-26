@@ -389,6 +389,15 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("d15_rag_scc_unf_bleed", f"{100*stats['rag_retrieval_relevance_audit_v2']['unfiltered']['ground_truth_biopsy_to_guideline']['sccka_akiec']['wrong_cancer_bleed_rate']:.1f}%"),
         ("d15_mel_fn_fm", f"{stats['draft15_forensic_audits']['missed_cancer_histology']['dermfm_zero']['melanoma_missed']}/41"),
         ("d15_mel_fn_stk", f"{stats['draft15_forensic_audits']['missed_cancer_histology']['val_logistic_stack']['melanoma_missed']}/45"),
+        # Draft 16 melanoma-conditional conformal floor, asymmetric MedSAM post-gate, and 5-vs-6 token audit
+        ("d16_mel_guard_stk_sens", f"{100*stats['draft15_forensic_audits']['melanoma_conditional_conformal_guard']['models']['val_logistic_stack']['melanoma_sensitivity']:.2f}%"),
+        ("d16_mel_guard_stk_spec", f"{100*stats['draft15_forensic_audits']['melanoma_conditional_conformal_guard']['models']['val_logistic_stack']['overall_specificity']:.2f}%"),
+        ("d16_mel_guard_fm_sens", f"{100*stats['draft15_forensic_audits']['melanoma_conditional_conformal_guard']['models']['dermfm_zero']['melanoma_sensitivity']:.2f}%"),
+        ("d16_mel_guard_fm_spec", f"{100*stats['draft15_forensic_audits']['melanoma_conditional_conformal_guard']['models']['dermfm_zero']['overall_specificity']:.2f}%"),
+        ("d16_asym_medsam_sens", f"{100*stats['draft15_forensic_audits']['asymmetric_medsam_post_gate_dermfm_zero']['post_gate_sensitivity']:.2f}%"),
+        ("d16_asym_medsam_spec", f"{100*stats['draft15_forensic_audits']['asymmetric_medsam_post_gate_dermfm_zero']['post_gate_specificity']:.2f}%"),
+        ("d16_asym_medsam_ref", f"{100*stats['draft15_forensic_audits']['asymmetric_medsam_post_gate_dermfm_zero']['post_gate_referral']:.2f}%"),
+        ("d16_tok5v6_rho", f"{stats['draft15_forensic_audits']['vlm_token_variant_5vs6_audit_60']['spearman_rho']:.4f}"),
     ])
 
     # Component ablation at 10% audit (isolating alpha0=0.01 vs AIPW+sqrt+Bank)

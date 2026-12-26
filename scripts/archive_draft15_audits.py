@@ -349,10 +349,137 @@ def main() -> None:
                 for pt in (0.05, 0.10, 0.15, 0.20)
             }
 
+    # 6. Melanoma-conditional conformal safety floor (fit strictly on n=184 cal melanomas at alpha_fn=0.05)
+    def _vovk_q(scores: np.ndarray, alpha: float) -> float:
+        n = len(scores)
+        if n == 0:
+            return 1.0
+        k = int(np.ceil((n + 1) * (1.0 - alpha)))
+        return 1.0 if k > n else float(np.sort(scores)[k - 1])
+
+    eq_val_logits = _mat_logits(val_df).mean(axis=1)
+    from scipy.optimize import minimize_scalar as _min_sc
+    t_eq_val = float(
+        _min_sc(
+            lambda T: float(
+                -np.mean(
+                    y_val * np.log(np.clip(expit(eq_val_logits / T), 1e-7, 1 - 1e-7))
+                    + (1 - y_val) * np.log(1 - np.clip(expit(eq_val_logits / T), 1e-7, 1 - 1e-7))
+                )
+            ),
+            bounds=(0.1, 5.0),
+            method="bounded",
+        ).x
+    )
+    cal_df["p_eq"] = expit(_mat_logits(cal_df).mean(axis=1) / t_eq_val)
+    test_df["p_eq"] = expit(_mat_logits(test_df).mean(axis=1) / t_eq_val)
+    tb_cal = cal_df[cal_df["source_dataset"].isin(tier_b_ds)].copy()
+    cal_mel = cal_df[(cal_df["malignancy_binary"] == 1) & (cal_df["dx_11class"] == "mel")]
+    mel_guard_out: dict[str, Any] = {
+        "n_cal_melanoma": int(len(cal_mel)),
+        "n_test_melanoma": int(((test_df["malignancy_binary"] == 1) & (test_df["dx_11class"] == "mel")).sum()),
+        "models": {},
+    }
+    for m_key, col in [
+        ("dermfm_zero", "p_dermfm_zero"),
+        ("val_logistic_stack", "p_stack"),
+        ("equal_logit_avg", "p_eq"),
+    ]:
+        cal_m = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=True)
+        cal_m.fit(
+            p_mal=cal_df[col].to_numpy(dtype=np.float64),
+            y_mal=cal_df["malignancy_binary"].to_numpy(dtype=np.int64),
+            modalities=[Modality(str(x)) for x in cal_df["modality"]],
+            anatomical_domains=[AnatomicalDomain(str(x)) for x in cal_df["anatomical_domain"]],
+            fst_strata=_fst_list(cal_df),
+        )
+        cal_m.fit_cross_conformal_cv_plus(
+            p_mal=tb_cal[col].to_numpy(dtype=np.float64),
+            y_mal=tb_cal["malignancy_binary"].to_numpy(dtype=np.int64),
+            patient_uids=tb_cal["patient_uid"].astype(str).tolist(),
+            modalities=[Modality(str(x)) for x in tb_cal["modality"]],
+            anatomical_domains=[AnatomicalDomain(str(x)) for x in tb_cal["anatomical_domain"]],
+            fst_strata=_fst_list(tb_cal),
+            only_underpowered_below=19,
+        )
+        q_mel = _vovk_q(1.0 - cal_mel[col].to_numpy(dtype=np.float64), 0.05)
+        tp = fn = tn = fp = mel_tp = mel_fn = fst46_tn = fst46_ben = acr_tn = acr_ben = 0
+        for (_, r), fst in zip(test_df.iterrows(), _fst_list(test_df)):
+            p = float(r[col])
+            res = cal_m.predict(p, Modality(str(r["modality"])), AnatomicalDomain(str(r["anatomical_domain"])), fst)
+            q1 = max(res.q_hat_malignant, q_mel)
+            discharged = (p <= res.q_hat_benign) and not ((1.0 - p) <= q1)
+            y = int(r["malignancy_binary"])
+            is_mel = (str(r["dx_11class"]) == "mel") and (y == 1)
+            if y == 1:
+                if discharged:
+                    fn += 1
+                else:
+                    tp += 1
+                if is_mel:
+                    if discharged:
+                        mel_fn += 1
+                    else:
+                        mel_tp += 1
+            else:
+                if discharged:
+                    tn += 1
+                else:
+                    fp += 1
+                if fst == FSTStratum.FST_IV_VI:
+                    fst46_ben += 1
+                    if discharged:
+                        fst46_tn += 1
+                if str(r["anatomical_domain"]) == "ACRAL_GLABROUS":
+                    acr_ben += 1
+                    if discharged:
+                        acr_tn += 1
+        mel_guard_out["models"][m_key] = {
+            "q_mel_global": float(q_mel),
+            "overall_sensitivity": float(tp / (tp + fn)),
+            "overall_fn": int(fn),
+            "melanoma_sensitivity": float(mel_tp / (mel_tp + mel_fn)),
+            "melanoma_fn": int(mel_fn),
+            "overall_specificity": float(tn / (tn + fp)),
+            "overall_tn": int(tn),
+            "referral_burden": float((tp + fp) / (tp + fn + tn + fp)),
+            "fst_iv_vi_specificity": float(fst46_tn / max(1, fst46_ben)),
+            "acral_specificity": float(acr_tn / max(1, acr_ben)),
+        }
+
+    # 7. Asymmetric MedSAM retake gate post-gate impact on DermFM-Zero (N=2,238)
+    vc = stats["pipeline_module_audits"]["medsam_qc_gate_extended"]["val_calibrated_gate"]
+    qp, qr = vc["qc_pass"], vc["qc_reject"]
+    nm_all = int(qp["n_mal"] + qr["n_mal"])
+    nb_all = int(qp["n_ben"] + qr["n_ben"])
+    nt_all = nm_all + nb_all
+    fn_b = int(qp["conformal_fn"] + qr["conformal_fn"])
+    tn_b = int(qp["conformal_tn"] + qr["conformal_tn"])
+    fn_p = int(qp["conformal_fn"])
+    tn_p = int(qp["conformal_tn"])
+    asym_medsam_out = {
+        "n_total": nt_all,
+        "n_qc_reject": int(qr["n"]),
+        "rescued_missed_cancers": int(qr["conformal_fn"]),
+        "blocked_benign_discharges": int(qr["conformal_tn"]),
+        "baseline_sensitivity": float((nm_all - fn_b) / nm_all),
+        "post_gate_sensitivity": float((nm_all - fn_p) / nm_all),
+        "post_gate_fn": fn_p,
+        "baseline_specificity": float(tn_b / nb_all),
+        "post_gate_specificity": float(tn_p / nb_all),
+        "post_gate_tn": tn_p,
+        "specificity_delta_pp": float(100.0 * (tn_p - tn_b) / nb_all),
+        "baseline_referral": float((nt_all - fn_b - tn_b) / nt_all),
+        "post_gate_referral": float((nt_all - fn_p - tn_p) / nt_all),
+        "referral_delta_pp": float(100.0 * ((nt_all - fn_p - tn_p) - (nt_all - fn_b - tn_b)) / nt_all),
+    }
+
     audit_payload = {
         "wcp_stratum_malignant_p_inf_audit": wcp_stratum_audit,
         "mra_midas_c_reg_sensitivity": c_sens,
         "unguarded_vs_vovk_dr_aci_all_audits": unguarded_vs_vovk,
+        "melanoma_conditional_conformal_guard": mel_guard_out,
+        "asymmetric_medsam_post_gate_dermfm_zero": asym_medsam_out,
         "missed_cancer_histology": {
             "test_total_malignant": int(test_df["malignancy_binary"].sum()),
             "test_total_melanoma": int((test_df["malignancy_binary"] == 1)[test_df["dx_11class"] == "mel"].sum()),
@@ -402,7 +529,12 @@ def main() -> None:
         ),
     }
 
-    stats["draft15_forensic_audits"] = audit_payload
+    existing_audits = stats.get("draft15_forensic_audits", {})
+    if isinstance(existing_audits, dict):
+        existing_audits.update(audit_payload)
+        stats["draft15_forensic_audits"] = existing_audits
+    else:
+        stats["draft15_forensic_audits"] = audit_payload
     STATS_PATH.write_text(json.dumps(stats, indent=2), encoding="utf-8")
     print("\nSaved draft15_forensic_audits to paper_stats_verified.json!")
     print(json.dumps(
