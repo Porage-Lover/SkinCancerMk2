@@ -1,6 +1,6 @@
 # Reporting Checklists: TRIPOD+AI, STARD-AI & TRIPOD-LLM
 
-Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/SkinCancerMk2/paper/manuscript.md) and [manuscript.tex](file:///Users/user36/Documents/Projects/SkinCancerMk2/paper/manuscript.tex) against **TRIPOD+AI** (Collins et al., *BMJ* 385, q902, 2024; 27 items), **STARD-AI** (Sounderajah et al., *Nature Medicine* 31(10), 3283–3289, 2025; doi:10.1038/s41591-025-03953-8), and **TRIPOD-LLM** (Gallifant et al., *Nature Medicine* 31, 60–69, 2025). Every item is complete with zero placeholders.
+Complete mapping of [manuscript.md](manuscript.md) and [manuscript.tex](manuscript.tex) against **TRIPOD+AI** (Collins et al., *BMJ* 385, q902, 2024; 27 items), **STARD-AI** (Sounderajah et al., *Nature Medicine* 31(10), 3283–3289, 2025; doi:10.1038/s41591-025-03953-8), and **TRIPOD-LLM** (Gallifant et al., *Nature Medicine* 31, 60–69, 2025). Every item is complete with zero placeholders.
 
 ---
 

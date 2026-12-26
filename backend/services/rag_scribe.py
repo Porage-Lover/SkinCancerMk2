@@ -107,8 +107,8 @@ def verify_scribe_report(
             return False
 
     allowed = _collect_allowed_numbers(analysis, chunks)
-    for bullet in report.evidence_summary_bullets:
-        for val in _extract_numeric_values(bullet):
+    for text_field in [report.summary, *report.evidence_summary_bullets]:
+        for val in _extract_numeric_values(text_field):
             if not any(abs(val - ref) <= 1e-2 for ref in allowed):
                 return False
 
@@ -233,8 +233,11 @@ class GuidelineRetriever:
         site = analysis.anatomical_site.value
         action = analysis.triage_action.value
 
-        # Aggregate fine-grained 11-class probabilities into guideline families
+        # Aggregate fine-grained 11-class probabilities into guideline families;
+        # keep `mal_oth` explicitly separated from benign classes so rare malignancies never
+        # route into benign surveillance.
         routed_cancer_family: Optional[str] = None
+        mal_oth_prob = 0.0
         if analysis.class_11_probs:
             probs = {
                 (k.value if hasattr(k, "value") else str(k)): float(v)
@@ -245,17 +248,16 @@ class GuidelineRetriever:
                 "bcc": probs.get("bcc", 0.0),
                 "sccka": probs.get("sccka", 0.0) + probs.get("akiec", 0.0),
             }
-            benign_max = max(
-                (v for k, v in probs.items() if k not in GUIDELINE_SOURCE_FAMILIES),
-                default=0.0,
-            )
+            mal_oth_prob = probs.get("mal_oth", 0.0)
+            malignant_keys = set(GUIDELINE_SOURCE_FAMILIES.keys()) | {"mal_oth"}
+            benign_sum = sum(v for k, v in probs.items() if k not in malignant_keys)
             best_fam, best_fam_p = max(fam_probs.items(), key=lambda kv: kv[1])
-            if best_fam_p > 0.0 and best_fam_p >= benign_max:
+            if best_fam_p > 0.0 and best_fam_p >= max(benign_sum, mal_oth_prob):
                 routed_cancer_family = best_fam
         elif dx in GUIDELINE_SOURCE_FAMILIES:
             routed_cancer_family = "sccka" if dx in ("sccka", "akiec") else dx
 
-        if action == "LOW_RISK_MONITOR" and routed_cancer_family is None:
+        if action == "LOW_RISK_MONITOR" and routed_cancer_family is None and dx != "mal_oth" and mal_oth_prob < 0.25:
             return (
                 "benign_surveillance",
                 (
@@ -315,7 +317,30 @@ class GuidelineRetriever:
                     in allowed_pdfs
                 ]
                 if not filtered:
-                    filtered = [d for d in docs]
+                    if route_label == "benign_surveillance":
+                        return [
+                            RetrievedChunk(
+                                chunk_id="benign_surveillance_protocol_v1",
+                                source_document="internal_clinical_protocol_fallback",
+                                page_label="surveillance",
+                                text=BENIGN_SURVEILLANCE_EXCERPT,
+                            )
+                        ]
+                    if route_label == "diagnostic_evaluation":
+                        return [
+                            RetrievedChunk(
+                                chunk_id="diagnostic_evaluation_protocol_v1",
+                                source_document="internal_clinical_protocol_fallback",
+                                page_label="diagnostic_evaluation",
+                                text=DIAGNOSTIC_EVALUATION_EXCERPT,
+                            )
+                        ]
+                    logger.warning(
+                        "No guideline chunks matched allowed_pdfs=%s for route=%s; refusing unfiltered cross-cancer fallback.",
+                        sorted(allowed_pdfs),
+                        route_label,
+                    )
+                    return []
                 docs = filtered
 
             # For benign surveillance and non-3-class diagnostic evaluation, deterministically exclude
@@ -328,7 +353,7 @@ class GuidelineRetriever:
                     return [
                         RetrievedChunk(
                             chunk_id="benign_surveillance_protocol_v1",
-                            source_document="aad-melanoma.pdf",
+                            source_document="internal_clinical_protocol_fallback",
                             page_label="surveillance",
                             text=BENIGN_SURVEILLANCE_EXCERPT,
                         )
@@ -337,7 +362,7 @@ class GuidelineRetriever:
                     return [
                         RetrievedChunk(
                             chunk_id="diagnostic_evaluation_protocol_v1",
-                            source_document="aad-melanoma.pdf",
+                            source_document="internal_clinical_protocol_fallback",
                             page_label="diagnostic_evaluation",
                             text=DIAGNOSTIC_EVALUATION_EXCERPT,
                         )

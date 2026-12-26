@@ -334,3 +334,39 @@ def test_benign_surveillance_invasive_filter_excludes_surgical_terms():
     assert INVASIVE_SURGICAL_RE.search("Consider Mohs micrographic surgery or adjuvant radiotherapy.")
     assert not INVASIVE_SURGICAL_RE.search(BENIGN_SURVEILLANCE_EXCERPT)
     assert not INVASIVE_SURGICAL_RE.search(DIAGNOSTIC_EVALUATION_EXCERPT)
+
+
+def test_draft15_safety_invariants_summary_verifier_mal_oth_and_retrieval():
+    from backend.services.phenotype_retrieval import MALIGNANT_DX_LABELS
+    from backend.services.rag_scribe import GuidelineRetriever, verify_scribe_report
+
+    # 1. mal_oth must be treated as malignant in retrieval quarantine and NEVER routed to benign surveillance
+    assert "mal_oth" in MALIGNANT_DX_LABELS
+    a_mal_oth = _sample_analysis().model_copy(
+        update={
+            "predicted_11class": DX11Class.MAL_OTH,
+            "class_11_probs": {DX11Class.MAL_OTH: 0.72, DX11Class.NV: 0.28},
+            "triage_action": TriageAction.LOW_RISK_MONITOR,
+        }
+    )
+    route_mo, _, _ = GuidelineRetriever.build_routing_plan(a_mal_oth)
+    assert route_mo == "diagnostic_evaluation"
+
+    # 2. verify_scribe_report must reject hallucinated numbers inside report.summary (not just bullets)
+    analysis = _sample_analysis()
+    chunks = _sample_chunks()
+    bad_summary = ScribeReport(
+        summary="Estimated 99.4% 5-year survival after excision.",
+        evidence_summary_bullets=["Calibrated malignancy probability is 71.2%."],
+        citations=[
+            {
+                "chunk_id": "aad_mel_2019_p214",
+                "source_document": "aad-melanoma.pdf",
+                "page_label": "214",
+                "verbatim_excerpt": "Wide excision with a 1.0 cm margin is recommended for primary melanoma",
+            }
+        ],
+        verified_substring_lock=True,
+        used_deterministic_fallback=False,
+    )
+    assert verify_scribe_report(bad_summary, analysis, chunks) is False

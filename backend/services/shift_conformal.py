@@ -221,6 +221,8 @@ def evaluate_wcp_on_target(
     abst_wcp = np.zeros(len(target_df), dtype=np.int64)
     ref_uw = np.zeros(len(target_df), dtype=np.int64)
     abst_uw = np.zeros(len(target_df), dtype=np.int64)
+    p_inf_stratum_mal = np.zeros(len(target_df), dtype=np.float64)
+    q1_wcp_clamped = np.zeros(len(target_df), dtype=np.int64)
 
     # Pre-compute stratum ESS diagnostics
     mal_idx_all = np.flatnonzero(src_y == 1)
@@ -240,9 +242,15 @@ def evaluate_wcp_on_target(
         mw = src_w = w_src[c_mal]
         bw = w_src[c_ben]
 
+        # Exact stratum-malignant Tibshirani infinite-mass weight dictating q_1 = 1.0 clamping
+        sum_mw = float(np.sum(mw))
+        p_inf_stratum_mal[i] = float(w_tgt[i] / (sum_mw + w_tgt[i])) if sum_mw > 0.0 else 1.0
+
         # 1. Weighted conformal (Tibshirani et al. 2019)
         q1_w = weighted_conformal_quantile(ms, mw, float(w_tgt[i]), alpha_fn)
         q0_w = weighted_conformal_quantile(bs, bw, float(w_tgt[i]), alpha_fp)
+        if q1_w >= 1.0 - 1e-12:
+            q1_wcp_clamped[i] = 1
         in_m_w = (1.0 - tgt_p[i]) <= q1_w
         in_b_w = tgt_p[i] <= q0_w
         ref_wcp[i] = 0 if (in_b_w and not in_m_w) else 1
@@ -263,6 +271,9 @@ def evaluate_wcp_on_target(
         "ess_ratio_all": w_info["ess_ratio"],
         "median_p_inf": w_info["median_p_inf"],
         "p90_p_inf": w_info["p90_p_inf"],
+        "median_p_inf_stratum_mal": float(np.median(p_inf_stratum_mal)) if len(p_inf_stratum_mal) else 1.0,
+        "p90_p_inf_stratum_mal": float(np.percentile(p_inf_stratum_mal, 90.0)) if len(p_inf_stratum_mal) else 1.0,
+        "wcp_q1_clamped_frac": float(np.mean(q1_wcp_clamped)) if len(q1_wcp_clamped) else 0.0,
         "patient_grouped_cv": w_info["patient_grouped_cv"],
         "ess_source_malignant": ess_mal,
         "ess_ratio_malignant": float(ess_mal / max(1, len(mal_idx_all))),
@@ -914,6 +925,7 @@ def run_ess_gated_shift_controller(
 
     if pass_gate:
         wc = w_res["wcp_label_free"]
+        wcp_clamped_frac = float(w_res.get("wcp_q1_clamped_frac", 0.0))
         return {
             "n_target": int(len(target_df)),
             "routed_method": routed,
@@ -927,6 +939,8 @@ def run_ess_gated_shift_controller(
             },
             "gate_diagnostics": {
                 "median_p_inf": float(median_p_inf) if median_p_inf is not None else None,
+                "median_p_inf_stratum_mal": w_res.get("median_p_inf_stratum_mal"),
+                "wcp_q1_clamped_frac": wcp_clamped_frac,
                 "ess_ratio_all": ess_ratio,
                 "ess_source_all": ess_count,
                 "unlabeled_wcp_abstention": wcp_abst,
@@ -951,7 +965,7 @@ def run_ess_gated_shift_controller(
             "freeze_frac_mean": 0.0,
             "q1_max_consecutive_freeze_mean": 0.0,
             "q1_max_consecutive_freeze_sd": 0.0,
-            "q1_freeze_frac_mean": 0.0,
+            "q1_freeze_frac_mean": wcp_clamped_frac,
             "details": w_res,
         }
 

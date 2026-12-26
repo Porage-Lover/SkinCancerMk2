@@ -186,6 +186,17 @@ def analyze_lesion(request: AnalyzeRequest) -> AnalyzeResponse:
         else:
             retrieval_res = _empty_retrieval()
 
+    # Asymmetric acquisition-safety gate: never suppress a HIGH_RISK or ABSTAIN referral on a
+    # blurry/low-contrast frame, but prevent automated LOW_RISK_MONITOR discharge when QC fails.
+    final_triage_action = (
+        TriageAction.RETAKE_REQUIRED
+        if (
+            qc_result.status == QCStatus.RETAKE_REQUIRED
+            and conformal_res.triage_action == TriageAction.LOW_RISK_MONITOR
+        )
+        else conformal_res.triage_action
+    )
+
     return AnalyzeResponse(
         backbone_id=request.backbone_id,
         modality=modality,
@@ -199,5 +210,5 @@ def analyze_lesion(request: AnalyzeRequest) -> AnalyzeResponse:
         concepts=concept_res,
         conformal=conformal_res,
         retrieval=retrieval_res,
-        triage_action=conformal_res.triage_action,
+        triage_action=final_triage_action,
     )

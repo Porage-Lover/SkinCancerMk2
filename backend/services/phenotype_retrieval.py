@@ -189,7 +189,7 @@ def build_evidence_bank_from_arrays(
     return cutoff
 
 
-MALIGNANT_DX_LABELS: frozenset[str] = frozenset({"mel", "bcc", "sccka", "akiec"})
+MALIGNANT_DX_LABELS: frozenset[str] = frozenset({"mel", "bcc", "sccka", "akiec", "mal_oth"})
 
 
 class PhenotypeRetriever:
@@ -241,7 +241,7 @@ class PhenotypeRetriever:
                 SELECT faiss_idx, lesion_uid, source_dataset, modality, anatomical_domain,
                        fst_clinician, dx_label, biopsy_proven
                 FROM evidence_items
-                WHERE backbone_id = ? AND modality = ? AND anatomical_domain = ?
+                WHERE backbone_id = ? AND modality = ? AND anatomical_domain = ? AND biopsy_proven = 1
                 """,
                 (backbone_id.value, modality.value, anatomical_domain.value),
             ).fetchall()

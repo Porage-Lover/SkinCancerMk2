@@ -52,7 +52,7 @@ def extract_monet_targets(parsed: dict[str, object]) -> tuple[np.ndarray, np.nda
             break
     return monet_target, monet_mask, ruler_val
 
-# Validation-calibrated 2nd-percentile ROI Laplacian variance thresholds (Tier-A val, n=869 valid ROIs)
+# Validation-calibrated 5th-percentile ROI Laplacian variance thresholds (Tier-A val, n=869 valid ROIs)
 DEFAULT_TAU_BLUR: dict[Modality, float] = {
     Modality.DERMOSCOPIC: 6.68,
     Modality.PAIRED: 6.68,
@@ -160,8 +160,8 @@ def evaluate_qc_gate(
     Aligned with validation-calibrated non-blocking acquisition feedback:
       - Drops the uncalibrated upper area bound (>0.95) because close-up dermoscopy lesions
         routinely fill >95% of the frame (retains empty/tiny <0.005 guard).
-      - Applies validation 2nd-percentile blur cutoffs (6.68 non-acral derm/paired,
-        7.07 acral derm, 11.06 clinical).
+      - Applies validation 5th-percentile blur cutoffs (6.68 non-acral derm/paired,
+        7.07 acral derm/paired, 11.06 clinical).
       - Quarantines MONET shortcut warnings strictly to DERMOSCOPIC/PAIRED views.
     """
     if precomputed_mask is not None:
@@ -196,7 +196,7 @@ def evaluate_qc_gate(
         ACRAL_DERM_TAU_BLUR
         if (
             tau_blur is None
-            and modality == Modality.DERMOSCOPIC
+            and modality in (Modality.DERMOSCOPIC, Modality.PAIRED)
             and anatomical_domain == AnatomicalDomain.ACRAL_GLABROUS
         )
         else thresholds[modality]

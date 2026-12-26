@@ -187,47 +187,48 @@ def generate_fig1_architecture() -> None:
     # Column 1 (x=0.02..0.16, padded outer x=0.01..0.17)
     _box(ax, 0.020, 0.625, 0.140, 0.220, "Imaging Modality", "Paired (derm + clinical)\nDermoscopy only\nClinical photo only\n(224×224 canonical)", fc=OI["bg_tint"], ec=OI["blue"])
     _box(ax, 0.020, 0.345, 0.140, 0.200, "Clinical Metadata", "Age, Sex, Anatomical\nSite, Derived Domain\n(4 embedded tokens)", fc=OI["bg_tint"], ec=OI["blue"])
-    _box(ax, 0.020, 0.115, 0.140, 0.150, "Skin-Tone Firewall", "Clinician FST & MILK\ntone excluded from\nall classifier inputs", fc=OI["alert_tint"], ec=OI["vermilion"], title_color=OI["vermilion"], ls="--")
+    _box(ax, 0.020, 0.115, 0.140, 0.150, "Skin-Tone Firewall", "Clinician FST & MILK10k\ntone excluded from\nall classifier inputs", fc=OI["alert_tint"], ec=OI["vermilion"], title_color=OI["vermilion"], ls="--")
 
     # Column 2 (x=0.205..0.345, padded outer x=0.195..0.355)
-    _box(ax, 0.205, 0.615, 0.140, 0.230, "MedSAM Feedback", "Non-blocking retake hint\n(not diagnostic filter)\nArea ≥ 0.005 (869/877)\nMONET: derm/paired only", fc="#FFFFFF", ec=OI["orange"], title_color="#9C6500")
+    _box(ax, 0.205, 0.615, 0.140, 0.230, "MedSAM Feedback", "Asymmetric retake gate\n(blocks low-risk only)\nArea ≥ 0.005 (869/877 val)\nMONET: derm/paired only", fc="#FFFFFF", ec=OI["orange"], title_color="#9C6500")
     _box(ax, 0.205, 0.345, 0.140, 0.200, "Anatomical Router", "Deterministic site map:\n• Non-acral cutaneous\n• Acral glabrous\n• Nail / mucosal (OOS)", fc="#FFFFFF", ec=OI["blue"])
     _box(ax, 0.205, 0.115, 0.140, 0.150, "OOS Short-Circuit", "Immediate specialist\nreferral for subungual\nand mucosal lesions", fc=OI["alert_tint"], ec=OI["vermilion"], title_color=OI["vermilion"])
 
-    # Column 3 (x=0.390..0.540, padded outer x=0.380..0.550)
-    _box(ax, 0.390, 0.595, 0.150, 0.250, "LoRA Encoders", "• DermFM-Zero (ViT-L/16)\n• DermLIP-PanDerm\n  (ViT-B/16)\n• DINOv2 (ViT-B/14)\n(Clin. spec. tested sep.)", fc=OI["bg_tint"], ec=OI["blue"])
-    _box(ax, 0.390, 0.275, 0.150, 0.240, "Dual-View Stack", "Missing-token masking\n6-token fusion Transformer\nval-fit L2 logistic stack\nTemperature-scaled risk", fc="#FFFFFF", ec=OI["blue"], lw=1.05)
-    ax.text(0.465, 0.165, "Tier-A training only\n(MRA-MIDAS, DDI, DDI-2\n100% outside training)", ha="center", va="center", fontsize=5.0, color=OI["gray"], linespacing=1.2)
+    # Column 3 (x=0.390..0.538, padded outer x=0.380..0.548)
+    _box(ax, 0.390, 0.595, 0.148, 0.250, "LoRA Encoders", "• DermFM-Zero (ViT-L/16)\n• DermLIP-PanDerm\n  (ViT-B/16)\n• DINOv2 (ViT-B/14)\n(Clin. spec. tested sep.)", fc=OI["bg_tint"], ec=OI["blue"])
+    _box(ax, 0.390, 0.275, 0.148, 0.240, "Dual-View Stack", "Missing-token masking\n6-token fusion Transformer\nval-fit L2 logistic stack\nTemperature-scaled risk", fc="#FFFFFF", ec=OI["blue"], lw=1.05)
+    ax.text(0.464, 0.165, "Tier-A training only\n(MRA-MIDAS, DDI, DDI-2\n100% outside training)", ha="center", va="center", fontsize=5.0, color=OI["gray"], linespacing=1.2)
 
-    # Column 4 (x=0.600..0.750, padded outer x=0.590..0.760) — cleanly separated vertical gaps!
+    # Column 4 (x=0.602..0.752, padded outer x=0.592..0.762) — >=5.0 pt body + vector rule
     _box(
         ax,
-        0.600,
-        0.520,
+        0.602,
+        0.515,
         0.150,
-        0.325,
+        0.335,
         r"$p_\infty$-Gated Conformal",
         "Exact Vovk quantile $S_{(k)}$\n"
-        + r"$\alpha_{\mathrm{fn}}$ = 0.05  |  $\alpha_{\mathrm{fp}}$ = 0.15"
-        + "\n\nUnlabeled Tibshirani gate:\n"
-        + r"• $\mathrm{med}(p_\infty)\leq\alpha_{\mathrm{fn}}$: WCP (0 lbl)"
+        + r"$\alpha_{\mathrm{fn}}=0.05\ |\ \alpha_{\mathrm{fp}}=0.15$"
+        + "\nUnlabeled pooled proxy:\n"
+        + r"• $\mathrm{med}(p_\infty)\leq\alpha_{\mathrm{fn}}$: WCP"
         + "\n"
         + r"• $\mathrm{med}(p_\infty)>\alpha_{\mathrm{fn}}$: DR-ACI"
-        + "\n---\nRef.: 50% site-cal Mondrian",
+        + "\n\nRef.: 50% site-cal (offline)",
         fc=OI["safe_tint"],
         ec=OI["green"],
         title_color="#005F45",
         lw=1.05,
-        body_size=4.60,
+        body_size=5.0,
     )
-    _box(ax, 0.610, 0.355, 0.140, 0.095, "Low-Risk Monitor", "Set = {benign}", fc="#FFFFFF", ec=OI["green"], title_color="#005F45", body_size=5.0)
-    _box(ax, 0.610, 0.215, 0.140, 0.095, "Abstain / Refer", r"Set = {ben., mal.} / $\emptyset$", fc=OI["warn_tint"], ec=OI["orange"], title_color="#9C6500", body_size=5.0)
-    _box(ax, 0.610, 0.075, 0.140, 0.095, "High-Risk Biopsy", "Set = {malignant}", fc=OI["alert_tint"], ec=OI["vermilion"], title_color=OI["vermilion"], body_size=5.0)
+    ax.plot([0.616, 0.738], [0.562, 0.562], color=OI["green"], lw=0.55, alpha=0.55, zorder=4)
+    _box(ax, 0.612, 0.355, 0.140, 0.095, "Low-Risk Monitor", "Set = {benign}", fc="#FFFFFF", ec=OI["green"], title_color="#005F45", body_size=5.0)
+    _box(ax, 0.612, 0.215, 0.140, 0.095, "Abstain / Refer", r"Set = {ben., mal.} / $\emptyset$", fc=OI["warn_tint"], ec=OI["orange"], title_color="#9C6500", body_size=5.0)
+    _box(ax, 0.612, 0.075, 0.140, 0.095, "High-Risk Biopsy", "Set = {malignant}", fc=OI["alert_tint"], ec=OI["vermilion"], title_color=OI["vermilion"], body_size=5.0)
 
-    # Column 5 (x=0.815..0.975, padded outer x=0.805..0.985)
-    _box(ax, 0.815, 0.640, 0.160, 0.205, "Dermoscopic Checklists", "7-point (non-acral) |\nBRAAFF (acral)\nBootstrapped Platt 95% CIs\nGated off if clinical-only", fc="#FFFFFF", ec=OI["purple"], title_color="#7A3E60")
-    _box(ax, 0.815, 0.365, 0.160, 0.205, "Reference Retrieval", "Whitened nearest-3 bank\nBiopsy-proven train cases\n" + r"10th-pct & $n_{\mathrm{mal}}\geq 20$ guard" + "\nTransparent FST flag", fc="#FFFFFF", ec=OI["sky"], title_color="#00588A")
-    _box(ax, 0.815, 0.085, 0.160, 0.210, "Category-Routed RAG", "Summed-family NCCN/AAD\n0.0% query cancer bleed\n0.0% benign surgical prose\nExtractive verbatim quotes", fc="#FFFFFF", ec=OI["gray"], title_color="#222222")
+    # Column 5 (x=0.818..0.978, padded outer x=0.808..0.988)
+    _box(ax, 0.818, 0.640, 0.160, 0.205, "Dermoscopic Checklists", "7-point (non-acral) |\nBRAAFF (acral)\nBootstrapped Platt 95% CIs\nGated off if clinical-only", fc="#FFFFFF", ec=OI["purple"], title_color="#7A3E60")
+    _box(ax, 0.818, 0.365, 0.160, 0.205, "Reference Retrieval", "Whitened nearest-3 bank\nBiopsy-proven train cases\n" + r"10th-pct & $n_{\mathrm{mal}}\geq 20$ guard" + "\nTransparent FST flag", fc="#FFFFFF", ec=OI["sky"], title_color="#00588A")
+    _box(ax, 0.818, 0.085, 0.160, 0.210, "Category-Routed RAG", "Summed-family NCCN/AAD\n0.0% query cancer bleed\nStopgap surgical filter\n(benign PDFs needed)", fc="#FFFFFF", ec=OI["gray"], title_color="#222222")
 
     # Padded outer edges: box_x - 0.010, box_x + w + 0.010, box_y - 0.010, box_y + h + 0.010
     p = BOX_PAD + 0.002
@@ -237,51 +238,53 @@ def generate_fig1_architecture() -> None:
     _arrow(ax, 0.275, 0.345 - p, 0.275, 0.265 + p, color=OI["vermilion"], ls="--")
     _arrow(ax, 0.345 + p, 0.725, 0.390 - p, 0.725)
     _arrow(ax, 0.345 + p, 0.430, 0.390 - p, 0.430)
-    _arrow(ax, 0.465, 0.595 - p, 0.465, 0.515 + p)
+    _arrow(ax, 0.464, 0.595 - p, 0.464, 0.515 + p)
 
-    # Dual-View Stack -> Conformal Controller (clean elbow into left side of Box 4)
-    _poly_arrow(ax, [(0.540 + p, 0.405), (0.568, 0.405), (0.568, 0.680), (0.600 - p, 0.680)], color=OI["green"], lw=0.95)
+    # Dual-View Stack -> Conformal Controller (distinct vertical channel x=0.562)
+    _poly_arrow(ax, [(0.538 + p, 0.410), (0.562, 0.410), (0.562, 0.680), (0.602 - p, 0.680)], color=OI["green"], lw=0.95)
 
-    # Conformal Controller -> ALL THREE triage boxes via a clean vertical bus on the left!
-    bus_x = 0.586
-    ax.plot([0.675, 0.675], [0.520 - p, 0.482], color=OI["green"], lw=0.9, zorder=2)
-    ax.plot([0.675, bus_x, bus_x], [0.482, 0.482, 0.122], color=OI["green"], lw=0.9, zorder=2)
-    _arrow(ax, bus_x, 0.402, 0.610 - p, 0.402, color=OI["green"], lw=0.9)
-    _arrow(ax, bus_x, 0.262, 0.610 - p, 0.262, color=OI["orange"], lw=0.9)
-    _arrow(ax, bus_x, 0.122, 0.610 - p, 0.122, color=OI["vermilion"], lw=0.9)
+    # Conformal Controller -> ALL THREE triage boxes via dedicated bus x=0.588
+    bus_x = 0.588
+    ax.plot([0.677, 0.677], [0.515 - p, 0.480], color=OI["green"], lw=0.9, zorder=2)
+    ax.plot([0.677, bus_x, bus_x], [0.480, 0.480, 0.122], color=OI["green"], lw=0.9, zorder=2)
+    _arrow(ax, bus_x, 0.402, 0.612 - p, 0.402, color=OI["green"], lw=0.9)
+    _arrow(ax, bus_x, 0.262, 0.612 - p, 0.262, color=OI["orange"], lw=0.9)
+    _arrow(ax, bus_x, 0.122, 0.612 - p, 0.122, color=OI["vermilion"], lw=0.9)
 
-    # LoRA Encoders -> Dermoscopic Checklists routed cleanly ABOVE Column 4 (zero overlap!)
+    # LoRA Encoders -> Dermoscopic Checklists routed cleanly ABOVE Column 4 (zero crossings!)
     _poly_arrow(
         ax,
-        [(0.465, 0.845 + p), (0.465, 0.896), (0.790, 0.896), (0.790, 0.742), (0.815 - p, 0.742)],
+        [(0.464, 0.845 + p), (0.464, 0.896), (0.793, 0.896), (0.793, 0.742), (0.818 - p, 0.742)],
         color=OI["purple"],
         lw=0.85,
     )
 
-    # Dual-View Stack -> Reference Retrieval routed cleanly BELOW Column 4's top box through the y=0.495 corridor!
+    # Dual-View Stack -> Reference Retrieval routed along distinct x=0.553 -> y=0.493 corridor!
     _poly_arrow(
         ax,
-        [(0.540 + p, 0.355), (0.558, 0.355), (0.558, 0.494), (0.778, 0.494), (0.778, 0.468), (0.815 - p, 0.468)],
+        [(0.538 + p, 0.355), (0.553, 0.355), (0.553, 0.493), (0.778, 0.493), (0.778, 0.468), (0.818 - p, 0.468)],
         color=OI["sky"],
         lw=0.85,
     )
 
-    # Triage outputs -> Category-Routed RAG via right-side collector spine
+    # Triage outputs -> Category-Routed RAG via right-side collector spine x=0.782
     rag_bus_x = 0.782
-    ax.plot([0.750 + p, rag_bus_x], [0.402, 0.402], color=OI["gray"], lw=0.8, zorder=2)
-    ax.plot([0.750 + p, rag_bus_x], [0.262, 0.262], color=OI["gray"], lw=0.8, zorder=2)
-    ax.plot([0.750 + p, rag_bus_x], [0.122, 0.122], color=OI["gray"], lw=0.8, zorder=2)
+    ax.plot([0.752 + p, rag_bus_x], [0.402, 0.402], color=OI["gray"], lw=0.8, zorder=2)
+    ax.plot([0.752 + p, rag_bus_x], [0.262, 0.262], color=OI["gray"], lw=0.8, zorder=2)
+    ax.plot([0.752 + p, rag_bus_x], [0.122, 0.122], color=OI["gray"], lw=0.8, zorder=2)
     ax.plot([rag_bus_x, rag_bus_x], [0.402, 0.122], color=OI["gray"], lw=0.8, zorder=2)
-    _arrow(ax, rag_bus_x, 0.190, 0.815 - p, 0.190, color=OI["gray"], lw=0.85)
+    _arrow(ax, rag_bus_x, 0.190, 0.818 - p, 0.190, color=OI["gray"], lw=0.85)
 
-    # Skin-tone firewall bypass routed along bottom (y=0.032) and top (y=0.922), zero intersections!
-    bypass_pts = [(0.090, 0.115 - p), (0.090, 0.032), (0.568, 0.032), (0.568, 0.922), (0.798, 0.922), (0.798, 0.515)]
-    ax.plot([pt[0] for pt in bypass_pts], [pt[1] for pt in bypass_pts], color=OI["vermilion"], ls=":", lw=0.9, zorder=1)
-    _arrow(ax, 0.675, 0.922, 0.675, 0.845 + p, color=OI["vermilion"], lw=0.9, ls=":")
-    _arrow(ax, 0.798, 0.515, 0.815 - p, 0.515, color=OI["vermilion"], lw=0.85, ls=":")
+    # Skin-tone firewall bypass: ZERO collinear wires & ZERO purple crossings!
+    # Branch 1 (left-to-top): x=0.090 -> y=0.030 -> x=0.574 (distinct from 0.562!) -> y=0.922 -> x=0.677 down to Box 4
+    ax.plot([0.090, 0.090, 0.574, 0.574, 0.677], [0.115 - p, 0.030, 0.030, 0.922, 0.922], color=OI["vermilion"], ls=":", lw=0.9, zorder=1)
+    _arrow(ax, 0.677, 0.922, 0.677, 0.850 + p, color=OI["vermilion"], lw=0.9, ls=":")
+    # Branch 2 (bottom-to-right): continues along y=0.030 to x=0.798, rises ONLY to y=0.515 (well below purple y=0.742!)
+    ax.plot([0.574, 0.798, 0.798], [0.030, 0.030, 0.515], color=OI["vermilion"], ls=":", lw=0.9, zorder=1)
+    _arrow(ax, 0.798, 0.515, 0.818 - p, 0.515, color=OI["vermilion"], lw=0.85, ls=":")
     ax.text(
         0.580,
-        0.942,
+        0.944,
         "Clinician skin tone routed strictly downstream (conformal strata, retrieval filter when available, equity audit)",
         ha="center",
         va="center",
@@ -343,7 +346,7 @@ def generate_fig2_external_conformal_and_adaptation(stats: dict) -> None:
     curve = stats["tier_b_conformal_transfer_and_adaptation"]["low_shot_adaptation_curve"]
     sh = stats["shift_conformal_adaptation"]
     order = ["0", "25", "50", "100", "200", "50pct"]
-    x_labels = ["0\n(ZS)", "25", "50", "100", "200", "50%\n(480/211)"]
+    x_labels = ["0\n(ZS)", "25", "50", "100", "200", "50%\n(~1,138)"]
     xs = np.arange(len(order))
 
     for ck, lbl, col, ls, mk in [
@@ -368,11 +371,11 @@ def generate_fig2_external_conformal_and_adaptation(stats: dict) -> None:
     ax_b1.set_ylabel("Rate ± SD (%)", fontsize=6.0)
     ax_b1.set_ylim(-3, 105)
     ax_b1.grid(True, color="#EAEAEA", lw=0.5)
-    ax_b1.set_title("b", loc="left", fontweight="bold", fontsize=9, x=-0.26, y=1.12)
-    ax_b1.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.01), fontsize=4.65, handlelength=0.9, columnspacing=0.75, handletextpad=0.25)
+    ax_b1.set_title("b", loc="left", fontweight="bold", fontsize=9, x=-0.26, y=1.14)
+    ax_b1.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.48, 1.02), fontsize=4.55, handlelength=0.85, columnspacing=0.95, handletextpad=0.25)
     ax_b1.spines["top"].set_visible(False); ax_b1.spines["right"].set_visible(False)
 
-    # Dedicated streaming shift control strip with own y-axis (60–102%) and clipped upper error bars (<=100%)
+    # Dedicated streaming shift control strip: dot-and-whisker markers (no truncated bars!)
     aci_cohorts = [
         ("Pool\n2,261", "TIER_B_POOLED"),
         ("MRA\n960", "MRA_MIDAS"),
@@ -380,14 +383,14 @@ def generate_fig2_external_conformal_and_adaptation(stats: dict) -> None:
         ("DDI-2\n645", "DDI2"),
     ]
     regimes = [
-        ("Naive π=0", "naive_selective", OI["light_gray"], "fb"),
-        ("IPW 10%", "ipw_audit_10pct", OI["orange"], "fb"),
-        (r"$p_\infty$-Gated 10%", "audit_10pct", OI["blue"], "eg"),
-        ("Oracle (UB)", "oracle", OI["green"], "fb"),
+        ("Naive π=0", "naive_selective", OI["gray"], "fb", "o"),
+        ("IPW 10%", "ipw_audit_10pct", OI["orange"], "fb", "s"),
+        (r"$p_\infty$-Gated 10%", "audit_10pct", OI["blue"], "eg", "^"),
+        ("Oracle (UB)", "oracle", OI["green"], "fb", "D"),
     ]
     xf = np.arange(len(aci_cohorts))
-    bw = 0.19
-    for r_i, (r_lbl, r_key, r_col, src_kind) in enumerate(regimes):
+    offsets_r = [-0.24, -0.08, 0.08, 0.24]
+    for r_i, (r_lbl, r_key, r_col, src_kind, mk) in enumerate(regimes):
         if src_kind == "fb":
             mu_r = np.array([100.0 * sh["online_aci_feedback_regimes"][ck][r_key]["sensitivity_mean"] for _, ck in aci_cohorts])
             sd_r = np.array([100.0 * sh["online_aci_feedback_regimes"][ck][r_key]["sensitivity_sd"] for _, ck in aci_cohorts])
@@ -396,25 +399,26 @@ def generate_fig2_external_conformal_and_adaptation(stats: dict) -> None:
             sd_r = np.array([100.0 * sh["ess_gated_dr_aci_by_target"][ck]["routed"][r_key]["sensitivity_sd"] for _, ck in aci_cohorts])
         yerr_hi = np.minimum(sd_r, 100.0 - mu_r)
         yerr_lo = np.minimum(sd_r, mu_r)
-        ax_b2.bar(
-            xf + (r_i - 1.5) * bw,
+        ax_b2.errorbar(
+            xf + offsets_r[r_i],
             mu_r,
-            width=bw,
             yerr=[yerr_lo, yerr_hi],
-            capsize=1.2,
-            error_kw=dict(lw=0.55, ecolor="#222222"),
+            fmt=mk,
             color=r_col,
-            edgecolor="#222222",
-            lw=0.35,
+            mec="#222222",
+            mew=0.45,
+            markersize=3.6,
+            capsize=1.8,
+            lw=0.85,
             label=r_lbl,
         )
     ax_b2.axhline(95.0, color="#666666", lw=0.6, ls=":")
     ax_b2.set_xticks(xf, [lbl for lbl, _ in aci_cohorts], fontsize=5.0)
     ax_b2.set_xlabel("Streaming shift control (d=10)", fontsize=5.4)
     ax_b2.set_ylabel("Sensitivity ± SD (%)", fontsize=5.6)
-    ax_b2.set_ylim(60, 102)
+    ax_b2.set_ylim(64, 101.5)
     ax_b2.grid(axis="y", color="#EAEAEA", lw=0.5)
-    ax_b2.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.01), fontsize=4.8, handlelength=0.8, columnspacing=0.45, handletextpad=0.25)
+    ax_b2.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.02), fontsize=4.7, handlelength=0.8, columnspacing=0.45, handletextpad=0.25)
     ax_b2.spines["top"].set_visible(False); ax_b2.spines["right"].set_visible(False)
 
     # Panel c: Pareto curves (alpha_fn sweep 0.01–0.20; Standalone DermFM-Zero — NO clipping!)
@@ -437,7 +441,17 @@ def generate_fig2_external_conformal_and_adaptation(stats: dict) -> None:
         if a05_xy is not None:
             ax_c.scatter([a05_xy[0]], [a05_xy[1]], color=col, s=28, zorder=5, edgecolor="#000000", lw=0.55)
     ax_c.axhline(5.0, color="#666666", lw=0.7, ls=":")
-    ax_c.text(46.0, 5.5, r"Safety target $\alpha_{\mathrm{fn}}$ = 5%", fontsize=5.2, color="#444444")
+    ax_c.text(
+        45.8,
+        4.4,
+        r"Safety target $\alpha_{\mathrm{fn}}$ = 5%",
+        ha="left",
+        va="top",
+        fontsize=5.2,
+        color="#444444",
+        bbox=dict(boxstyle="round,pad=0.14", facecolor="#FFFFFF", edgecolor="none", alpha=0.92),
+        zorder=6,
+    )
     ax_c.set_xlabel("Referral burden (% of lesions referred)", fontsize=6.0)
     ax_c.set_ylabel("False-negative miscoverage (%)", fontsize=6.0)
     ax_c.set_xlim(44, 100); ax_c.set_ylim(-0.6, 20.5)
@@ -465,10 +479,11 @@ def generate_fig2_external_conformal_and_adaptation(stats: dict) -> None:
     ax_d1.plot([0, 1], [0, 1], color="#888888", lw=0.7, ls="--")
     ax_d1.plot(bx, by, "o-", color=OI["purple"], markersize=3.1, lw=1.1)
     cal_m = em["val_logistic_stack"]["OVERALL"]["calibration"]
+    citl_str = f"{cal_m['citl']:+.3f}".replace("-", "−")
     ax_d1.text(
         0.04,
         0.96,
-        f"Val. Logistic Stack\nSlope {cal_m['slope']:.3f}\nCITL {cal_m['citl']:+.3f}\nECE {cal_m['ece']:.3f}",
+        f"Val. Logistic Stack\nSlope {cal_m['slope']:.3f}\nCITL {citl_str}\nECE {cal_m['ece']:.3f}",
         transform=ax_d1.transAxes,
         va="top",
         ha="left",
@@ -486,11 +501,12 @@ def generate_fig2_external_conformal_and_adaptation(stats: dict) -> None:
     ax_d2.plot(pts, pdca["raw_52pct"]["conformal_nb"], color=OI["blue"], lw=1.05, label="Conf. 52.2%")
     ax_d2.plot(pts, pdca["10pct"]["conformal_nb"], color=OI["green"], lw=1.05, label="Conf. 10%")
     ax_d2.plot(pts, pdca["10pct"]["bayes_nb"], color=OI["green"], lw=0.85, ls="--", label="Prior-shift 10%")
-    ax_d2.plot(pts, pdca["10pct"]["treat_all_nb"], color=OI["green"], lw=0.65, ls=":", alpha=0.8)
+    ax_d2.plot(pts, pdca["10pct"]["treat_all_nb"], color=OI["green"], lw=0.65, ls=":", alpha=0.85)
     ax_d2.plot(pts, pdca["5pct"]["conformal_nb"], color=OI["orange"], lw=1.0, label="Conf. 5%")
     ax_d2.plot(pts, pdca["2pct"]["conformal_nb"], color=OI["vermilion"], lw=1.05, label="Conf. 2%")
     ax_d2.plot(pts, pdca["2pct"]["bayes_nb"], color=OI["vermilion"], lw=0.85, ls="--", label="Prior-shift 2%")
-    ax_d2.plot(pts, pdca["2pct"]["treat_all_nb"], color=OI["vermilion"], lw=0.65, ls=":", alpha=0.8, label="Treat all (dotted)")
+    ax_d2.plot(pts, pdca["2pct"]["treat_all_nb"], color=OI["vermilion"], lw=0.65, ls=":", alpha=0.85)
+    ax_d2.plot([], [], color="#444444", lw=0.8, ls=":", label="Treat all (dotted)")
     ax_d2.axhline(0.0, color="#000000", lw=0.7)
     ax_d2.text(0.197, 0.010, "Treat none", ha="right", va="bottom", fontsize=4.8, color="#222222")
     ax_d2.set_xlabel("Threshold prob. ($p_t$)", fontsize=5.8); ax_d2.set_ylabel("Net clinical benefit", fontsize=5.8)
@@ -524,7 +540,7 @@ def generate_fig3_vlm_fair_benchmark(stats: dict) -> None:
     p_mg4 = _vcol("medgemma_4b_it", "p_logprob")
     p_mg27 = _vcol("medgemma_27b_it", "p_logprob")
 
-    # Panel a: Square 1:1 ROC curves across all 5 harmonized native-bf16 VLMs + Ensemble
+    # Panel a: ROC curves across all 5 harmonized native-bf16 VLMs + Ensemble (aligned height with b & c)
     ax_a = axes[0]
     for s_arr, key, lbl, col, ls in [
         (p_ens, "p_mal_ensemble", "Ensemble", OI["blue"], "-"),
@@ -538,7 +554,6 @@ def generate_fig3_vlm_fair_benchmark(stats: dict) -> None:
         d = ov5[key]
         ax_a.plot(fpr, tpr, color=col, ls=ls, lw=1.05, label=f"{lbl} ({d['auroc']:.4f})")
     ax_a.plot([0, 1], [0, 1], color="#888888", lw=0.65, ls=":")
-    ax_a.set_box_aspect(1)
     ax_a.set_xlabel("False-positive rate (1 − spec.)", fontsize=6.0)
     ax_a.set_ylabel("True-positive rate (sens.)", fontsize=6.0)
     ax_a.set_xlim(-0.02, 1.02); ax_a.set_ylim(-0.02, 1.02)
@@ -547,72 +562,107 @@ def generate_fig3_vlm_fair_benchmark(stats: dict) -> None:
     ax_a.set_title("a", loc="left", fontweight="bold", fontsize=9, x=-0.18, y=1.30)
     ax_a.spines["top"].set_visible(False); ax_a.spines["right"].set_visible(False)
 
-    # Panel b: 3B-32B Verbalized Tie Collapse vs Exact Logprobs (5-fold CV split conformal on N=500)
+    # Panel b: Grouped paired bars (logprob vs verbalized) — >=5.0 pt ticks, zero MG27 collision!
     ax_b = axes[1]
-    ab_items = [
-        (f"Ens.\n({ov5['p_mal_ensemble']['n_unique_scores']})", "p_mal_ensemble", OI["blue"]),
-        (f"Q3\nlp\n({ov5['qwen2_5_vl_3b_instruct_logprob']['n_unique_scores']})", "qwen2_5_vl_3b_instruct_logprob", OI["purple"]),
-        (f"Q3\nvb\n({ov5['qwen2_5_vl_3b_instruct_verbal']['n_unique_scores']})", "qwen2_5_vl_3b_instruct_verbal", "#E5BBD2"),
-        (f"Q7\nlp\n({ov5['qwen2_5_vl_7b_logprob']['n_unique_scores']})", "qwen2_5_vl_7b_logprob", OI["vermilion"]),
-        (f"Q7\nvb\n({ov5['qwen2_5_vl_7b_verbal']['n_unique_scores']})", "qwen2_5_vl_7b_verbal", "#F2A880"),
-        (f"Q32\nlp\n({ov5['qwen2_5_vl_32b_logprob']['n_unique_scores']})", "qwen2_5_vl_32b_logprob", OI["sky"]),
-        (f"Q32\nvb\n({ov5['qwen2_5_vl_32b_verbal']['n_unique_scores']})", "qwen2_5_vl_32b_verbal", "#BCE0F5"),
-        (f"MG4\nlp\n({ov5['medgemma_4b_it_logprob']['n_unique_scores']})", "medgemma_4b_it_logprob", OI["orange"]),
-        (f"MG4\nvb\n({ov5['medgemma_4b_it_verbal']['n_unique_scores']})", "medgemma_4b_it_verbal", "#F0C080"),
-        (f"MG27\nlp\n({ov5['medgemma_27b_it_logprob']['n_unique_scores']})", "medgemma_27b_it_logprob", OI["green"]),
-        (f"MG27\nvb\n({ov5['medgemma_27b_it_verbal']['n_unique_scores']})", "medgemma_27b_it_verbal", "#8CD1B8"),
+    families = [
+        ("Ens.", "p_mal_ensemble", None, OI["blue"], OI["blue"]),
+        ("Q3B", "qwen2_5_vl_3b_instruct_logprob", "qwen2_5_vl_3b_instruct_verbal", OI["purple"], "#E5BBD2"),
+        ("Q7B", "qwen2_5_vl_7b_logprob", "qwen2_5_vl_7b_verbal", OI["vermilion"], "#F2A880"),
+        ("Q32B", "qwen2_5_vl_32b_logprob", "qwen2_5_vl_32b_verbal", OI["sky"], "#BCE0F5"),
+        ("MG4B", "medgemma_4b_it_logprob", "medgemma_4b_it_verbal", OI["orange"], "#F0C080"),
+        ("MG27B", "medgemma_27b_it_logprob", "medgemma_27b_it_verbal", OI["green"], "#8CD1B8"),
     ]
-    xb = np.arange(len(ab_items))
-    abst_v = [100.0 * ov5[k]["cvplus_global"]["abstention_rate"] for _, k, _ in ab_items]
-    spec_v = [100.0 * ov5[k]["cvplus_global"]["specificity"] for _, k, _ in ab_items]
-    bars = ax_b.bar(xb, abst_v, width=0.68, color=[c for _, _, c in ab_items], edgecolor="#222222", lw=0.35, label="Abstention (%)")
-    ax_b.plot(xb, spec_v, "D", mfc="white", mec="#000000", mew=0.55, markersize=2.6, zorder=5, label="Specificity (%)")
-    for rect, av in zip(bars, abst_v):
-        ax_b.text(rect.get_x() + rect.get_width() / 2, av + 1.8, f"{av:.0f}", ha="center", va="bottom", fontsize=4.3, rotation=0)
-    ax_b.set_xticks(xb, [lbl for lbl, _, _ in ab_items], fontsize=4.1)
-    ax_b.set_xlabel("Model & score (6-dec. unique count)", fontsize=5.6)
+    xb = np.arange(len(families))
+    bw_p = 0.36
+    x_tick_labels = []
+    for idx_f, (flbl, k_lp, k_vb, col_lp, col_vb) in enumerate(families):
+        u_lp = ov5[k_lp]["n_unique_scores"]
+        a_lp = 100.0 * ov5[k_lp]["cvplus_global"]["abstention_rate"]
+        s_lp = 100.0 * ov5[k_lp]["cvplus_global"]["specificity"]
+        if k_vb is None:
+            ax_b.bar(idx_f, a_lp, width=bw_p, color=col_lp, edgecolor="#222222", lw=0.4)
+            ax_b.plot(idx_f, s_lp, "D", mfc="white", mec="#000000", mew=0.6, markersize=2.9, zorder=5)
+            ax_b.text(idx_f, a_lp + 2.0, f"{a_lp:.0f}", ha="center", va="bottom", fontsize=4.8)
+            x_tick_labels.append(f"{flbl}\n({u_lp})")
+        else:
+            u_vb = ov5[k_vb]["n_unique_scores"]
+            a_vb = 100.0 * ov5[k_vb]["cvplus_global"]["abstention_rate"]
+            s_vb = 100.0 * ov5[k_vb]["cvplus_global"]["specificity"]
+            ax_b.bar(idx_f - bw_p / 2 - 0.02, a_lp, width=bw_p, color=col_lp, edgecolor="#222222", lw=0.4)
+            ax_b.bar(idx_f + bw_p / 2 + 0.02, a_vb, width=bw_p, color=col_vb, edgecolor="#222222", lw=0.4, hatch="///")
+            ax_b.plot([idx_f - bw_p / 2 - 0.02, idx_f + bw_p / 2 + 0.02], [s_lp, s_vb], "D", mfc="white", mec="#000000", mew=0.55, markersize=2.7, zorder=5)
+            ax_b.text(idx_f - bw_p / 2 - 0.02, a_lp + 2.0, f"{a_lp:.0f}", ha="center", va="bottom", fontsize=4.6)
+            ax_b.text(idx_f + bw_p / 2 + 0.02, a_vb + 2.0, f"{a_vb:.0f}", ha="center", va="bottom", fontsize=4.6)
+            x_tick_labels.append(f"{flbl}\n({u_lp}/{u_vb})")
+    ax_b.set_xticks(xb, x_tick_labels, fontsize=5.0)
+    ax_b.set_xlabel("Model (unique scores: lp / vb)", fontsize=5.6)
     ax_b.set_ylabel(r"5-fold Abst. (%)  |  $\diamond$ Spec. (%)", fontsize=5.8)
     ax_b.set_ylim(0, 114)
     ax_b.set_yticks([0, 20, 40, 60, 80, 100])
     ax_b.grid(axis="y", color="#EAEAEA", lw=0.5)
-    ax_b.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.02), fontsize=5.1, handlelength=0.9)
+    leg_b = [
+        mpatches.Patch(facecolor="#777777", edgecolor="#222222", lw=0.4, label="Logprob (solid)"),
+        mpatches.Patch(facecolor="#DDDDDD", edgecolor="#222222", lw=0.4, hatch="///", label="Verbalized (hatched)"),
+        plt.Line2D([0], [0], marker="D", mfc="white", mec="#000000", lw=0, markersize=3.0, label="Specificity (%)"),
+    ]
+    ax_b.legend(handles=leg_b, frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.5, 1.02), fontsize=4.8, handlelength=0.95, columnspacing=0.55)
     ax_b.set_title("b", loc="left", fontweight="bold", fontsize=9, x=-0.16, y=1.30)
     ax_b.spines["top"].set_visible(False); ax_b.spines["right"].set_visible(False)
 
-    # Panel c: Powered Subgroups (N=500) + Nested 120 — centered bar clusters, NO 1.1 tick, clean legend above!
+    # Panel c: Dot-and-95%-CI markers across subgroups + Nested 120 (eliminates y=0.35 bar truncation!)
     ax_c = axes[2]
     n120 = v500["nested_120_4way"]
     c_fst = v500["cohorts_500"]["FST_IV_VI_218"]
     c_acr = v500["cohorts_500"]["ACRAL_113"]
-    groups_c = [
-        ("All\n(500)", [ov5["p_mal_ensemble"]["auroc"], ov5["qwen2_5_vl_3b_instruct_logprob"]["auroc"], ov5["qwen2_5_vl_7b_logprob"]["auroc"], ov5["qwen2_5_vl_32b_logprob"]["auroc"], ov5["medgemma_27b_it_logprob"]["auroc"], ov5["medgemma_4b_it_logprob"]["auroc"]]),
-        ("IV–VI\n(218)", [c_fst["p_mal_ensemble"]["auroc"], c_fst["qwen2_5_vl_3b_instruct_logprob"]["auroc"], c_fst["qwen2_5_vl_7b_logprob"]["auroc"], c_fst["qwen2_5_vl_32b_logprob"]["auroc"], c_fst["medgemma_27b_it_logprob"]["auroc"], c_fst["medgemma_4b_it_logprob"]["auroc"]]),
-        ("Acral\n(113)", [c_acr["p_mal_ensemble"]["auroc"], c_acr["qwen2_5_vl_3b_instruct_logprob"]["auroc"], c_acr["qwen2_5_vl_7b_logprob"]["auroc"], c_acr["qwen2_5_vl_32b_logprob"]["auroc"], c_acr["medgemma_27b_it_logprob"]["auroc"], c_acr["medgemma_4b_it_logprob"]["auroc"]]),
-        ("Nest.\n(120)", [n120["p_mal_ensemble"]["auroc"], n120["qwen2_5_vl_3b_instruct_logprob"]["auroc"], n120["qwen2_5_vl_7b_logprob"]["auroc"], n120["qwen2_5_vl_32b_logprob"]["auroc"], n120["medgemma_27b_it_logprob"]["auroc"], n120["medgemma_4b_it_logprob"]["auroc"], n120["gemini_3_5_flash_verbal"]["auroc"]]),
+    model_specs_c = [
+        ("Ensemble", "p_mal_ensemble", OI["blue"], "o"),
+        ("Q3B (lp)", "qwen2_5_vl_3b_instruct_logprob", OI["purple"], "s"),
+        ("Q7B (lp)", "qwen2_5_vl_7b_logprob", OI["vermilion"], "^"),
+        ("Q32B (lp)", "qwen2_5_vl_32b_logprob", OI["sky"], "v"),
+        ("MG-27B (lp)", "medgemma_27b_it_logprob", OI["green"], "D"),
+        ("MG-4B (lp)", "medgemma_4b_it_logprob", OI["orange"], "P"),
+        ("MG-4B (vb)", "medgemma_4b_it_verbal", "#B8860B", "X"),
+        ("Gemini 3.5 F.", "gemini_3_5_flash_verbal", "#333333", "*"),
     ]
-    bar_styles = [
-        ("Ensemble", OI["blue"]),
-        ("Q3B (lp)", OI["purple"]),
-        ("Q7B (lp)", OI["vermilion"]),
-        ("Q32B (lp)", OI["sky"]),
-        ("MG-27B (lp)", OI["green"]),
-        ("MG-4B (lp)", OI["orange"]),
-        ("Gemini 3.5 F.", "#444444"),
+    cohort_dicts_c = [
+        ("All\n(500)", ov5),
+        ("IV–VI\n(218)", c_fst),
+        ("Acral\n(113)", c_acr),
+        ("Nest.\n(120)", n120),
     ]
-    w = 0.115
-    for g_idx, (_, vals) in enumerate(groups_c):
-        m = len(vals)
-        offsets_g = (np.arange(m) - (m - 1) / 2.0) * w
-        for b_i, val in enumerate(vals):
-            ax_c.bar(g_idx + offsets_g[b_i], val, width=w, color=bar_styles[b_i][1], edgecolor="#222222", lw=0.30)
+    for g_idx, (_, cdict) in enumerate(cohort_dicts_c):
+        present = [(lbl, k, col, mk) for lbl, k, col, mk in model_specs_c if k in cdict]
+        m = len(present)
+        offs = (np.arange(m) - (m - 1) / 2.0) * 0.095
+        for b_i, (_, k, col, mk) in enumerate(present):
+            d = cdict[k]
+            val = float(d["auroc"])
+            lo = val - float(d.get("auroc_ci_low", val))
+            hi = float(d.get("auroc_ci_high", val)) - val
+            ax_c.errorbar(
+                g_idx + offs[b_i],
+                val,
+                yerr=[[max(0.0, lo)], [max(0.0, hi)]],
+                fmt=mk,
+                color=col,
+                mec="#222222",
+                mew=0.35,
+                markersize=3.8 if mk == "*" else 3.0,
+                capsize=1.2,
+                lw=0.65,
+                elinewidth=0.6,
+            )
     ax_c.axhline(0.5, color="#888888", lw=0.6, ls=":")
-    ax_c.set_xticks(np.arange(len(groups_c)), [g[0] for g in groups_c], fontsize=5.2)
-    ax_c.set_ylabel("AUROC", fontsize=6.0)
-    ax_c.set_ylim(0.35, 1.03)
+    ax_c.set_xticks(np.arange(len(cohort_dicts_c)), [g[0] for g in cohort_dicts_c], fontsize=5.2)
+    ax_c.set_ylabel("AUROC (95% cluster CI)", fontsize=5.8)
+    ax_c.set_ylim(0.32, 1.03)
     ax_c.set_yticks([0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])
     ax_c.grid(axis="y", color="#EAEAEA", lw=0.5)
-    leg_handles = [mpatches.Patch(facecolor=col, edgecolor="#222222", lw=0.35, label=lbl) for lbl, col in bar_styles]
-    ax_c.legend(handles=leg_handles, frameon=False, ncol=3, loc="lower center", bbox_to_anchor=(0.48, 1.02), fontsize=4.6, handlelength=0.75, columnspacing=0.38, handletextpad=0.25)
+    leg_handles = [
+        plt.Line2D([0], [0], marker=mk, color=col, mec="#222222", mew=0.35, lw=0.7, markersize=4.2 if mk == "*" else 3.2, label=lbl)
+        for lbl, _, col, mk in model_specs_c
+    ]
+    ax_c.legend(handles=leg_handles, frameon=False, ncol=3, loc="lower center", bbox_to_anchor=(0.48, 1.02), fontsize=4.55, handlelength=0.85, columnspacing=0.38, handletextpad=0.22)
     ax_c.set_title("c", loc="left", fontweight="bold", fontsize=9, x=-0.18, y=1.30)
     ax_c.spines["top"].set_visible(False); ax_c.spines["right"].set_visible(False)
 
@@ -673,7 +723,7 @@ def generate_fig4_pipeline_audits(stats: dict) -> None:
     ax_b = fig.add_subplot(gs[0, 1])
     ch = stats["pipeline_module_audits"]["concept_heads"]
     fa = stats["pipeline_module_audits"]["faiss_phenotype_retrieval"]
-    labels_b = ["Derm7pt\n(n=94)", "BRAAFF\n(n=99)", "Retr.\nPrec@3", "Retr.\nMaj. acc", "IV–VI\nMaj. sens"]
+    labels_b = ["Derm7pt\n(n=94)", "BRAAFF\n(n=99)", "Retr.\nPrec@3", "Retr.\nAcc.", "IV–VI\nSens."]
     vals_b = [
         ch["derm7pt"]["macro_auroc"],
         ch["braaff"]["macro_auroc_bin05"],
@@ -682,14 +732,25 @@ def generate_fig4_pipeline_audits(stats: dict) -> None:
         fa["FST_IV_VI"]["majority_vote_sensitivity"],
     ]
     xb = np.arange(len(labels_b))
-    bars_b = ax_b.bar(xb, vals_b, color=[OI["purple"], OI["green"], OI["sky"], OI["blue"], OI["vermilion"]], width=0.60, edgecolor="#222222", lw=0.45)
+    bars_b = ax_b.bar(xb, vals_b, color=[OI["purple"], OI["green"], OI["sky"], OI["blue"], OI["vermilion"]], width=0.58, edgecolor="#222222", lw=0.45)
     for rect, v in zip(bars_b, vals_b):
         ax_b.text(rect.get_x() + rect.get_width() / 2, v + 0.018, f"{v:.3f}", ha="center", va="bottom", fontsize=5.0)
     ax_b.axvline(1.5, color="#CCCCCC", lw=0.75, ls="--")
     ax_b.text(0.5, 1.11, "Macro AUROC", ha="center", va="top", fontsize=5.0, color=OI["gray"])
     ax_b.text(3.0, 1.11, "Retrieval (n=1,992)", ha="center", va="top", fontsize=5.0, color=OI["gray"])
-    ax_b.text(4.0, vals_b[4] + 0.085, "Quarantined\n" + r"($n_{\mathrm{mal}}<20$)", ha="center", va="bottom", fontsize=4.5, color=OI["vermilion"], style="italic")
-    ax_b.axhline(0.5, color="#888888", lw=0.6, ls=":")
+    # Restrict chance line strictly to Macro AUROC half (x <= 1.5); lift Quarantined callout cleanly!
+    ax_b.plot([-0.45, 1.5], [0.5, 0.5], color="#888888", lw=0.65, ls=":")
+    ax_b.text(
+        4.0,
+        vals_b[4] + 0.13,
+        "Quarantined\n" + r"($n_{\mathrm{mal}}<20$)",
+        ha="center",
+        va="bottom",
+        fontsize=4.7,
+        color=OI["vermilion"],
+        style="italic",
+        bbox=dict(boxstyle="round,pad=0.12", facecolor="#FFFFFF", edgecolor="none", alpha=0.85),
+    )
     ax_b.set_xticks(xb, labels_b, fontsize=5.0)
     ax_b.set_ylabel("Score (AUROC / rate)", fontsize=6.0)
     ax_b.set_ylim(0, 1.15)
@@ -740,7 +801,7 @@ def generate_fig4_pipeline_audits(stats: dict) -> None:
     rt_b = r2["category_routed"]["non_3class_72_cases"]["low_risk_monitor_benign"]
     rag = stats["rag_faithfulness_audit_120"]
 
-    rl = ["Q→G\nPrec@4", "Query\nbleed", "E2E\nbleed", "Benign\nsurg.", "Llama\nverb."]
+    rl = ["Q→G\nPrec@4↑", "Query\nbleed↓", "E2E\nbleed↓", "Benign\nsurg.↓", "Quote\nground.↑"]
     v_unf = [
         100.0 * u_q["precision_at_4"],
         100.0 * u_q["wrong_cancer_bleed_rate"],

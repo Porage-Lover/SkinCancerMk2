@@ -364,6 +364,31 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("t1_tierb_stk_auc", f"{em['val_logistic_stack']['TIER_B_EXTERNAL']['auroc']:.4f}"),
         ("t1_fst13_dz_auc", f"{em['standalone_dermfm_zero']['FST_I_III']['auroc']:.4f}"),
         ("t1_fst13_stk_auc", f"{em['val_logistic_stack']['FST_I_III']['auroc']:.4f}"),
+        # Strict full-cell Table 1 AUPRC & Brier checks across Tier-A, Tier-B, FST I-III (prevents drift)
+        ("t1_tiera_dz_auprc", f"{em['standalone_dermfm_zero']['TIER_A_INTERNAL']['auprc']:.4f}"),
+        ("t1_tiera_dz_brier", f"{em['standalone_dermfm_zero']['TIER_A_INTERNAL']['calibration']['brier']:.4f}"),
+        ("t1_tierb_dz_auprc", f"{em['standalone_dermfm_zero']['TIER_B_EXTERNAL']['auprc']:.4f}"),
+        ("t1_tierb_dz_brier", f"{em['standalone_dermfm_zero']['TIER_B_EXTERNAL']['calibration']['brier']:.4f}"),
+        ("t1_fst13_dz_auprc", f"{em['standalone_dermfm_zero']['FST_I_III']['auprc']:.4f}"),
+        ("t1_fst13_dz_brier", f"{em['standalone_dermfm_zero']['FST_I_III']['calibration']['brier']:.4f}"),
+        ("t1_tierb_eq_auprc", f"{em['equal_logit_avg']['TIER_B_EXTERNAL']['auprc']:.4f}"),
+        ("t1_tierb_eq_brier", f"{em['equal_logit_avg']['TIER_B_EXTERNAL']['calibration']['brier']:.4f}"),
+        ("t1_tiera_stk_auprc", f"{em['val_logistic_stack']['TIER_A_INTERNAL']['auprc']:.4f}"),
+        ("t1_tiera_stk_brier", f"{em['val_logistic_stack']['TIER_A_INTERNAL']['calibration']['brier']:.4f}"),
+        ("t1_tierb_stk_auprc", f"{em['val_logistic_stack']['TIER_B_EXTERNAL']['auprc']:.4f}"),
+        ("t1_tierb_stk_brier", f"{em['val_logistic_stack']['TIER_B_EXTERNAL']['calibration']['brier']:.4f}"),
+        ("t1_fst13_stk_auprc", f"{em['val_logistic_stack']['FST_I_III']['auprc']:.4f}"),
+        ("t1_fst13_stk_brier", f"{em['val_logistic_stack']['FST_I_III']['calibration']['brier']:.4f}"),
+        # Strict Table 2a IPW-10% q1 freeze checks
+        ("t2a_ipw10_mra_q1frz", f"{fb_m['ipw_audit_10pct']['q1_max_consecutive_freeze_mean']:.1f}"),
+        ("t2a_ipw10_fst_q1frz", f"{sc['online_aci_feedback_regimes']['FST_IV_VI']['ipw_audit_10pct']['q1_max_consecutive_freeze_mean']:.1f}"),
+        # Strict Draft 15 forensic checks (stratum-malignant p_inf, melanoma FNs, Tier-B MG4B, RAG unfiltered SCC/AKIEC bleed)
+        ("d15_mra_pinf_mal", f"{stats['draft15_forensic_audits']['wcp_stratum_malignant_p_inf_audit']['MRA_MIDAS']['median_p_inf_stratum_mal']:.4f}"),
+        ("d15_mra_q1_clamped", f"{100*stats['draft15_forensic_audits']['wcp_stratum_malignant_p_inf_audit']['MRA_MIDAS']['wcp_q1_clamped_frac']:.1f}%"),
+        ("d15_v500_tb_mg4_auc", f"{vm['tier_split_500']['TIER_B_EXTERNAL_303']['medgemma_4b_it_logprob']['auroc']:.4f}"),
+        ("d15_rag_scc_unf_bleed", f"{100*stats['rag_retrieval_relevance_audit_v2']['unfiltered']['ground_truth_biopsy_to_guideline']['sccka_akiec']['wrong_cancer_bleed_rate']:.1f}%"),
+        ("d15_mel_fn_fm", f"{stats['draft15_forensic_audits']['missed_cancer_histology']['dermfm_zero']['melanoma_missed']}/41"),
+        ("d15_mel_fn_stk", f"{stats['draft15_forensic_audits']['missed_cancer_histology']['val_logistic_stack']['melanoma_missed']}/45"),
     ])
 
     # Component ablation at 10% audit (isolating alpha0=0.01 vs AIPW+sqrt+Bank)
