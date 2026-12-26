@@ -472,3 +472,436 @@ def run_online_aci_simulation(
         "n_discharges_audited_mean": _ms(aud_dis_list)[0],
         "rolling_trajectory": traj_out,
     }
+
+
+def _precompute_tier_a_score_cache(
+    tier_a_cal_df: pd.DataFrame, alpha_fp: float
+) -> tuple[Any, dict[str, np.ndarray], dict[str, float]]:
+    """Precompute sorted Tier-A nonconformity scores and benign quantiles per stratum."""
+
+    def _stratum(row: Any) -> str:
+        fst = derive_fst_stratum(int(row.fst_clinician) if pd.notna(row.fst_clinician) else None)
+        return build_conformal_stratum_key(
+            modality=Modality(str(row.modality)),
+            anatomical_domain=AnatomicalDomain(str(row.anatomical_domain)),
+            fst_stratum=fst,
+            fst_stratified_dermoscopy_enabled=False,
+        )
+
+    src_keys = np.asarray([_stratum(r) for r in tier_a_cal_df.itertuples(index=False)])
+    src_mod = tier_a_cal_df["modality"].astype(str).to_numpy()
+    src_dom = tier_a_cal_df["anatomical_domain"].astype(str).to_numpy()
+    src_p = tier_a_cal_df["p_mal"].to_numpy(dtype=np.float64)
+    src_y = tier_a_cal_df["malignancy_binary"].to_numpy(dtype=np.int64)
+
+    cache_mal: dict[str, np.ndarray] = {}
+    cache_qben: dict[str, float] = {}
+
+    def _get(key: str, mod_str: str, dom_str: str) -> tuple[np.ndarray, float]:
+        ck = f"{key}|{mod_str}|{dom_str}"
+        if ck not in cache_mal:
+            idx = np.flatnonzero(src_keys == key)
+            if len(idx) == 0:
+                idx = np.flatnonzero((src_mod == mod_str) & (src_dom == dom_str))
+            if len(idx) == 0:
+                idx = np.flatnonzero(src_mod == mod_str)
+            mal_s = np.sort(1.0 - src_p[idx[src_y[idx] == 1]])
+            ben_s = np.sort(src_p[idx[src_y[idx] == 0]])
+            q_ben = weighted_conformal_quantile(ben_s, np.ones(len(ben_s)), 1.0, alpha_fp)
+            cache_mal[ck] = mal_s
+            cache_qben[ck] = q_ben
+        return cache_mal[ck], cache_qben[ck]
+
+    return (_stratum, _get), cache_mal, cache_qben
+
+
+def _q_from_sorted_scores(arr: np.ndarray, a: float) -> float:
+    n = len(arr)
+    if a <= 0.0 or n == 0:
+        return 1.0
+    k = int(math.ceil((n + 1) * (1.0 - a)))
+    if k > n:
+        return 1.0
+    return float(arr[max(k - 1, 0)])
+
+
+def run_dr_aci_simulation(
+    tier_a_cal_df: pd.DataFrame,
+    target_df: pd.DataFrame,
+    alpha_fn: float = 0.05,
+    alpha_fp: float = 0.15,
+    alpha0: float = 0.01,
+    gamma: float = 0.01,
+    audit_rate: float = 0.10,
+    delay: int = 10,
+    n_perms: int = 20,
+    seed: int = 42,
+    clip_lower: float = -1.0,
+    clip_upper: float = 1.0,
+    variance_scale_step: bool = True,
+    use_online_target_bank: bool = True,
+    min_target_mal_for_bank: int = 20,
+    rolling_window: int = 50,
+    n_traj_points: int = 12,
+) -> dict[str, Any]:
+    """Variance-stabilized Doubly-Robust (AIPW) Online ACI with IPW-weighted target reservoir.
+
+    At delayed feedback step `fb_t = t - 1 - delay`:
+      - Referred lesion (`ref == 1`): pathology observed deterministically.
+        If `y == 1`: `delta = +alpha_fn`, else `0`.
+      - Discharged lesion (`ref == 0`): pathology observed with probability `audit_rate` (`A_t`).
+        Unbiased AIPW estimator using the classifier's predicted risk `p_hat` as control variate:
+          `delta = -(1 - alpha_fn) * [p_hat + (A_t / audit_rate) * (y - p_hat)]`
+        Exact conditional expectation given `(X, y, ref=0)` is `-y * (1 - alpha_fn)`,
+        regardless of miscalibration of `p_hat`.
+      - Step size: `gamma_eff = gamma * sqrt(audit_rate)` when `variance_scale_step=True`.
+      - Optional IPW-weighted target reservoir (`use_online_target_bank=True`):
+        Once `>= min_target_mal_for_bank` resolved target malignancies accumulate (weight `1.0`
+        if referred, `1.0 / audit_rate` if audited discharge), `q_1` is computed via exact
+        Tibshirani et al. weighted conformal quantile on the target bank rather than the
+        shifted Tier-A calibration bank.
+    """
+    if not (0.0 < audit_rate <= 1.0):
+        raise ValueError(f"run_dr_aci_simulation requires 0 < audit_rate <= 1.0, got {audit_rate}")
+
+    (_stratum, _get_scores), _, _ = _precompute_tier_a_score_cache(tier_a_cal_df, alpha_fp)
+
+    n_t = len(target_df)
+    tgt_y = target_df["malignancy_binary"].to_numpy(dtype=np.int64)
+    tgt_p = np.clip(target_df["p_mal"].to_numpy(dtype=np.float64), 0.0, 1.0)
+    tgt_mal_scores: list[np.ndarray] = []
+    tgt_qben = np.zeros(n_t, dtype=np.float64)
+    for i, r in enumerate(target_df.itertuples(index=False)):
+        ms, qb = _get_scores(_stratum(r), str(r.modality), str(r.anatomical_domain))
+        tgt_mal_scores.append(ms)
+        tgt_qben[i] = qb
+
+    pat_groups: dict[str, list[int]] = {}
+    for pos, pid in enumerate(target_df["patient_uid"].astype(str).tolist()):
+        pat_groups.setdefault(pid, []).append(pos)
+    unique_pats = list(pat_groups.keys())
+
+    gamma_eff = float(gamma * math.sqrt(audit_rate)) if variance_scale_step else float(gamma)
+    rng = np.random.default_rng(seed)
+
+    sens_list, spec_list, abst_list, ref_list, alpha_end_list = [], [], [], [], []
+    eff_spec_list, eff_ref_list = [], []
+    obs_ref_list, aud_dis_list = [], []
+    max_freeze_list, freeze_frac_list = [], []
+    bank_used_frac_list = []
+
+    roll_grid = np.linspace(0.0, 1.0, n_traj_points)
+    traj_sens = np.zeros((n_perms, n_traj_points), dtype=np.float64)
+    traj_alpha = np.zeros((n_perms, n_traj_points), dtype=np.float64)
+    valid_traj_mask = np.zeros((n_perms, n_traj_points), dtype=bool)
+
+    for p_idx in range(n_perms):
+        perm_pats = list(unique_pats)
+        rng.shuffle(perm_pats)
+        order: list[int] = []
+        for pid in perm_pats:
+            order.extend(pat_groups[pid])
+
+        alpha_t = float(alpha0)
+        ref_seq = np.zeros(n_t, dtype=np.int64)
+        abst_seq = np.zeros(n_t, dtype=np.int64)
+        y_seq = np.zeros(n_t, dtype=np.int64)
+        p_seq = np.zeros(n_t, dtype=np.float64)
+        alpha_seq = np.zeros(n_t, dtype=np.float64)
+        aud_seq = np.zeros(n_t, dtype=np.int64)
+
+        bank_scores: list[float] = []
+        bank_weights: list[float] = []
+        bank_dirty = True
+        bank_q1_cached = 1.0
+        bank_steps = 0
+        cur_freeze = 0
+        max_freeze = 0
+        freeze_steps = 0
+
+        for t, row_i in enumerate(order):
+            fb_t = (t - 1) if delay == 0 else (t - 1 - delay)
+            if fb_t >= 0:
+                y_fb = int(y_seq[fb_t])
+                r_fb = int(ref_seq[fb_t])
+                a_fb = int(aud_seq[fb_t])
+                p_fb = float(p_seq[fb_t])
+                delta = 0.0
+                if r_fb == 1:
+                    if y_fb == 1:
+                        delta = float(alpha_fn)
+                        bank_scores.append(1.0 - p_fb)
+                        bank_weights.append(1.0)
+                        bank_dirty = True
+                else:
+                    aipw_y = p_fb + (float(a_fb) / float(audit_rate)) * (float(y_fb) - p_fb)
+                    delta = -(1.0 - float(alpha_fn)) * aipw_y
+                    if a_fb == 1 and y_fb == 1:
+                        bank_scores.append(1.0 - p_fb)
+                        bank_weights.append(1.0 / float(audit_rate))
+                        bank_dirty = True
+                if delta != 0.0:
+                    alpha_t = float(np.clip(alpha_t + gamma_eff * delta, clip_lower, clip_upper))
+                    bank_dirty = True
+
+            alpha_seq[t] = alpha_t
+            if alpha_t <= 0.0:
+                cur_freeze += 1
+                freeze_steps += 1
+                if cur_freeze > max_freeze:
+                    max_freeze = cur_freeze
+            else:
+                cur_freeze = 0
+
+            y_val = int(tgt_y[row_i])
+            p_val = float(tgt_p[row_i])
+            if use_online_target_bank and len(bank_scores) >= min_target_mal_for_bank:
+                bank_steps += 1
+                if alpha_t <= 0.0:
+                    q1 = 1.0
+                elif bank_dirty:
+                    bank_q1_cached = weighted_conformal_quantile(
+                        np.asarray(bank_scores, dtype=np.float64),
+                        np.asarray(bank_weights, dtype=np.float64),
+                        1.0,
+                        alpha_t,
+                    )
+                    bank_dirty = False
+                    q1 = bank_q1_cached
+                else:
+                    q1 = bank_q1_cached
+            else:
+                q1 = _q_from_sorted_scores(tgt_mal_scores[row_i], alpha_t)
+
+            q0 = float(tgt_qben[row_i])
+            in_m = (1.0 - p_val) <= q1
+            in_b = p_val <= q0
+            referred = 0 if (in_b and not in_m) else 1
+            abstained = 1 if (in_b == in_m) else 0
+            audited = 1 if (referred == 0 and rng.random() < audit_rate) else 0
+            y_seq[t] = y_val
+            p_seq[t] = p_val
+            ref_seq[t] = referred
+            abst_seq[t] = abstained
+            aud_seq[t] = audited
+
+        s = _summarize_binary_decisions(y_seq, ref_seq, abst_seq)
+        n_ben = int(np.sum(y_seq == 0))
+        tn_unaudited = int(np.sum((y_seq == 0) & (ref_seq == 0) & (aud_seq == 0)))
+        n_referred = int(np.sum(ref_seq == 1))
+        n_audited = int(np.sum(aud_seq == 1))
+        sens_list.append(s["sensitivity"])
+        spec_list.append(s["specificity"])
+        eff_spec_list.append(float(tn_unaudited / n_ben) if n_ben else 0.0)
+        eff_ref_list.append(float((n_referred + n_audited) / len(y_seq)) if len(y_seq) else 0.0)
+        abst_list.append(s["abstention_rate"])
+        ref_list.append(s["referral_burden"])
+        alpha_end_list.append(alpha_t)
+        obs_ref_list.append(float(n_referred))
+        aud_dis_list.append(float(n_audited))
+        max_freeze_list.append(float(max_freeze))
+        freeze_frac_list.append(float(freeze_steps / max(1, n_t)))
+        bank_used_frac_list.append(float(bank_steps / max(1, n_t)))
+
+        mal_positions = np.flatnonzero(y_seq == 1)
+        for g_i, frac in enumerate(roll_grid):
+            end_t = min(n_t, max(1, int(round(frac * n_t))))
+            start_t = max(0, end_t - max(rolling_window, min(n_t, 50)))
+            sub_y = y_seq[start_t:end_t]
+            sub_r = ref_seq[start_t:end_t]
+            if np.any(sub_y == 1):
+                traj_sens[p_idx, g_i] = float(np.sum((sub_y == 1) & (sub_r == 1)) / np.sum(sub_y == 1))
+                valid_traj_mask[p_idx, g_i] = True
+            elif len(mal_positions) > 0:
+                traj_sens[p_idx, g_i] = np.nan
+            traj_alpha[p_idx, g_i] = float(alpha_seq[end_t - 1])
+
+    def _ms(vals: list[float]) -> tuple[float, float]:
+        a = np.asarray(vals, dtype=np.float64)
+        return float(np.mean(a)), float(np.std(a, ddof=1)) if len(a) > 1 else 0.0
+
+    traj_out = []
+    for g_i, frac in enumerate(roll_grid):
+        vm = valid_traj_mask[:, g_i]
+        traj_out.append(
+            {
+                "progress_frac": float(frac),
+                "approx_case_idx": int(round(frac * n_t)),
+                "rolling_sens_mean": float(np.mean(traj_sens[vm, g_i])) if np.any(vm) else None,
+                "rolling_sens_sd": float(np.std(traj_sens[vm, g_i], ddof=1)) if np.sum(vm) > 1 else 0.0,
+                "alpha_t_mean": float(np.mean(traj_alpha[:, g_i])),
+            }
+        )
+
+    return {
+        "n_target": int(n_t),
+        "controller": "DR_ACI_BANK" if use_online_target_bank else "DR_ACI_NO_BANK",
+        "alpha_fn": float(alpha_fn),
+        "alpha_fp": float(alpha_fp),
+        "alpha0": float(alpha0),
+        "gamma": float(gamma),
+        "gamma_eff": float(gamma_eff),
+        "variance_scale_step": bool(variance_scale_step),
+        "use_online_target_bank": bool(use_online_target_bank),
+        "min_target_mal_for_bank": int(min_target_mal_for_bank),
+        "audit_rate": float(audit_rate),
+        "clip_lower": float(clip_lower),
+        "clip_upper": float(clip_upper),
+        "delay": int(delay),
+        "n_perms": int(n_perms),
+        "sensitivity_mean": _ms(sens_list)[0],
+        "sensitivity_sd": _ms(sens_list)[1],
+        "specificity_mean": _ms(spec_list)[0],
+        "specificity_sd": _ms(spec_list)[1],
+        "effective_specificity_mean": _ms(eff_spec_list)[0],
+        "effective_specificity_sd": _ms(eff_spec_list)[1],
+        "abstention_mean": _ms(abst_list)[0],
+        "abstention_sd": _ms(abst_list)[1],
+        "referral_mean": _ms(ref_list)[0],
+        "referral_sd": _ms(ref_list)[1],
+        "effective_referral_mean": _ms(eff_ref_list)[0],
+        "effective_referral_sd": _ms(eff_ref_list)[1],
+        "final_alpha_mean": _ms(alpha_end_list)[0],
+        "final_alpha_sd": _ms(alpha_end_list)[1],
+        "n_referred_observed_mean": _ms(obs_ref_list)[0],
+        "n_discharges_audited_mean": _ms(aud_dis_list)[0],
+        "max_consecutive_freeze_mean": _ms(max_freeze_list)[0],
+        "max_consecutive_freeze_sd": _ms(max_freeze_list)[1],
+        "freeze_frac_mean": _ms(freeze_frac_list)[0],
+        "target_bank_active_frac_mean": _ms(bank_used_frac_list)[0],
+        "rolling_trajectory": traj_out,
+    }
+
+
+def run_ess_gated_shift_controller(
+    tier_a_cal_df: pd.DataFrame,
+    target_df: pd.DataFrame,
+    alpha_fn: float = 0.05,
+    alpha_fp: float = 0.15,
+    ess_ratio_threshold: float = 0.10,
+    ess_count_threshold: float = 100.0,
+    wcp_max_abstention_threshold: float = 0.85,
+    alpha0: float = 0.01,
+    gamma: float = 0.01,
+    audit_rate: float = 0.10,
+    delay: int = 10,
+    n_perms: int = 20,
+    n_splits: int = 5,
+    seed: int = 42,
+    wcp_result: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """A priori unlabeled ESS-Gated WCP + Variance-Stabilized DR-ACI+Bank router (EG-DR-ACI).
+
+    Routing rule (uses ZERO target labels):
+      If `ess_ratio_all >= ess_ratio_threshold`
+         AND `ess_source_all >= ess_count_threshold`
+         AND `unlabeled_wcp_abstention <= wcp_max_abstention_threshold`:
+           route to `WCP_ZERO_LABEL` (0 target labels, 0 discharge audits).
+      Else:
+           route to `DR_ACI_BANK` (AIPW online control + IPW-weighted target reservoir).
+    """
+    w_res = (
+        wcp_result
+        if wcp_result is not None
+        else evaluate_wcp_on_target(
+            tier_a_cal_df, target_df, alpha_fn=alpha_fn, alpha_fp=alpha_fp, n_splits=n_splits, seed=seed
+        )
+    )
+    ess_ratio = float(w_res["ess_ratio_all"])
+    ess_count = float(w_res["ess_source_all"])
+    wcp_abst = float(w_res["wcp_label_free"]["abstention_rate"])
+    pass_gate = (
+        ess_ratio >= ess_ratio_threshold
+        and ess_count >= ess_count_threshold
+        and wcp_abst <= wcp_max_abstention_threshold
+    )
+    routed = "WCP_ZERO_LABEL" if pass_gate else "DR_ACI_BANK"
+
+    if pass_gate:
+        wc = w_res["wcp_label_free"]
+        return {
+            "n_target": int(len(target_df)),
+            "routed_method": routed,
+            "gate_passed": True,
+            "gate_thresholds": {
+                "ess_ratio_threshold": float(ess_ratio_threshold),
+                "ess_count_threshold": float(ess_count_threshold),
+                "wcp_max_abstention_threshold": float(wcp_max_abstention_threshold),
+            },
+            "gate_diagnostics": {
+                "ess_ratio_all": ess_ratio,
+                "ess_source_all": ess_count,
+                "unlabeled_wcp_abstention": wcp_abst,
+                "domain_clf_auroc": float(w_res["domain_clf_auroc"]),
+            },
+            "audit_rate_configured": float(audit_rate),
+            "sensitivity_mean": float(wc["sensitivity"]),
+            "sensitivity_sd": 0.0,
+            "specificity_mean": float(wc["specificity"]),
+            "specificity_sd": 0.0,
+            "effective_specificity_mean": float(wc["specificity"]),
+            "effective_specificity_sd": 0.0,
+            "abstention_mean": float(wc["abstention_rate"]),
+            "abstention_sd": 0.0,
+            "referral_mean": float(wc["referral_burden"]),
+            "referral_sd": 0.0,
+            "effective_referral_mean": float(wc["referral_burden"]),
+            "effective_referral_sd": 0.0,
+            "n_discharges_audited_mean": 0.0,
+            "max_consecutive_freeze_mean": 0.0,
+            "max_consecutive_freeze_sd": 0.0,
+            "freeze_frac_mean": 0.0,
+            "details": w_res,
+        }
+
+    dr_res = run_dr_aci_simulation(
+        tier_a_cal_df=tier_a_cal_df,
+        target_df=target_df,
+        alpha_fn=alpha_fn,
+        alpha_fp=alpha_fp,
+        alpha0=alpha0,
+        gamma=gamma,
+        audit_rate=audit_rate,
+        delay=delay,
+        n_perms=n_perms,
+        seed=seed,
+        clip_lower=-1.0,
+        clip_upper=1.0,
+        variance_scale_step=True,
+        use_online_target_bank=True,
+        min_target_mal_for_bank=20,
+    )
+    return {
+        "n_target": int(len(target_df)),
+        "routed_method": routed,
+        "gate_passed": False,
+        "gate_thresholds": {
+            "ess_ratio_threshold": float(ess_ratio_threshold),
+            "ess_count_threshold": float(ess_count_threshold),
+            "wcp_max_abstention_threshold": float(wcp_max_abstention_threshold),
+        },
+        "gate_diagnostics": {
+            "ess_ratio_all": ess_ratio,
+            "ess_source_all": ess_count,
+            "unlabeled_wcp_abstention": wcp_abst,
+            "domain_clf_auroc": float(w_res["domain_clf_auroc"]),
+        },
+        "audit_rate_configured": float(audit_rate),
+        "sensitivity_mean": dr_res["sensitivity_mean"],
+        "sensitivity_sd": dr_res["sensitivity_sd"],
+        "specificity_mean": dr_res["specificity_mean"],
+        "specificity_sd": dr_res["specificity_sd"],
+        "effective_specificity_mean": dr_res["effective_specificity_mean"],
+        "effective_specificity_sd": dr_res["effective_specificity_sd"],
+        "abstention_mean": dr_res["abstention_mean"],
+        "abstention_sd": dr_res["abstention_sd"],
+        "referral_mean": dr_res["referral_mean"],
+        "referral_sd": dr_res["referral_sd"],
+        "effective_referral_mean": dr_res["effective_referral_mean"],
+        "effective_referral_sd": dr_res["effective_referral_sd"],
+        "n_discharges_audited_mean": dr_res["n_discharges_audited_mean"],
+        "max_consecutive_freeze_mean": dr_res["max_consecutive_freeze_mean"],
+        "max_consecutive_freeze_sd": dr_res["max_consecutive_freeze_sd"],
+        "freeze_frac_mean": dr_res["freeze_frac_mean"],
+        "details": dr_res,
+    }

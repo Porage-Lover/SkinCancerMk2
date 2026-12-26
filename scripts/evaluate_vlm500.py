@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 import math
 from pathlib import Path
@@ -92,9 +93,46 @@ def _score_metrics(sub: pd.DataFrame, col: str, ref_col: str) -> dict[str, Any]:
     }
 
 
+def ingest_frontier_parquets(preds_path: Path) -> list[str]:
+    """Merge optional native-bf16 frontier VLM parquets cleanly into vlm500_predictions.parquet."""
+    frontier_files = [
+        PROCESSED_DIR / "vlm500_medgemma_27b_bf16.parquet",
+        PROCESSED_DIR / "vlm500_qwen32b_bf16.parquet",
+    ]
+    found = [p for p in frontier_files if p.exists()]
+    if not found:
+        return []
+    base = pd.read_parquet(preds_path) if preds_path.exists() else pd.DataFrame()
+    ingested_tags: list[str] = []
+    for fp in found:
+        fdf = pd.read_parquet(fp)
+        assert len(fdf) == 500, f"Expected 500 rows in {fp.name}, got {len(fdf)}"
+        assert fdf["p_logprob"].notna().all() and np.isfinite(fdf["p_logprob"]).all(), f"Non-finite p_logprob in {fp.name}"
+        assert fdf["p_verbal"].notna().all() and np.isfinite(fdf["p_verbal"]).all(), f"Non-finite p_verbal in {fp.name}"
+        new_tags = set(fdf["model_tag"].astype(str).unique().tolist())
+        if len(base) > 0:
+            base = base[~base["model_tag"].astype(str).isin(new_tags)]
+        base = pd.concat([base, fdf], ignore_index=True)
+        ingested_tags.extend(sorted(new_tags))
+        print(f"Ingested {fp.name} ({len(fdf)} rows, tags={sorted(new_tags)})", flush=True)
+    base.to_parquet(preds_path, index=False)
+    print(f"Updated {preds_path.name}: {len(base)} total rows, tags={sorted(base['model_tag'].unique().tolist())}", flush=True)
+    return ingested_tags
+
+
 def main() -> int:
+    ap = argparse.ArgumentParser(description="Evaluate VLM-500 benchmark predictions.")
+    ap.add_argument(
+        "--ingest-frontier",
+        action="store_true",
+        help="Auto-merge vlm500_medgemma_27b_bf16.parquet / vlm500_qwen32b_bf16.parquet if present.",
+    )
+    args = ap.parse_args()
+
     pool = pd.read_parquet(PROCESSED_DIR / "vlm500_pool.parquet")
     preds_path = PROCESSED_DIR / "vlm500_predictions.parquet"
+    if args.ingest_frontier:
+        ingest_frontier_parquets(preds_path)
     if not preds_path.exists():
         raise FileNotFoundError(f"Missing {preds_path} — run scripts/colab_run_vlm500.py on Colab Pro first.")
     vpreds = pd.read_parquet(preds_path)

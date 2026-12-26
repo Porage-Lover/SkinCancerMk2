@@ -297,10 +297,54 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("v500_acr_q3_vb_auc", f"{c500['ACRAL_113']['qwen2_5_vl_3b_instruct_verbal']['auroc']:.4f}"),
         ("v500_mg_acr_binom_sd", f"{100*vm['medgemma_acral_cvplus_diagnostic']['theoretical_binomial_sd_alpha05']:.2f}%"),
         ("v500_mg_acr_binom_p", f"{vm['medgemma_acral_cvplus_diagnostic']['one_sided_binomial_p_gt_005']:.4f}"),
-        ("v500_mg_bf16_lp_sp", f"{vm['medgemma_bf16_vs_nf4_audit']['overall_lp_spearman_r']:.3f}"),
-        ("v500_mg_bf16_vb_sp", f"{vm['medgemma_bf16_vs_nf4_audit']['overall_vb_spearman_r']:.3f}"),
-        ("v500_mg_nf4_lp_auc", f"{vm['medgemma_bf16_vs_nf4_audit']['overall_lp_auroc_nf4']:.4f}"),
-        ("v500_mg_nf4_vb_auc", f"{vm['medgemma_bf16_vs_nf4_audit']['overall_vb_auroc_nf4']:.4f}"),
+        # Frontier 27B / 32B native-bfloat16 scaling law checks
+        ("v500_ov_mg27_lp_auc", f"{c500['OVERALL_500']['medgemma_27b_it_logprob']['auroc']:.4f}"),
+        ("v500_ov_mg27_vb_auc", f"{c500['OVERALL_500']['medgemma_27b_it_verbal']['auroc']:.4f}"),
+        ("v500_ov_mg27_lp_spec", f"{100*c500['OVERALL_500']['medgemma_27b_it_logprob']['cvplus_global']['specificity']:.1f}%"),
+        ("v500_ov_mg27_vb_spec", f"{100*c500['OVERALL_500']['medgemma_27b_it_verbal']['cvplus_global']['specificity']:.1f}%"),
+        ("v500_ov_mg27_lp_abst", f"{100*c500['OVERALL_500']['medgemma_27b_it_logprob']['cvplus_global']['abstention_rate']:.1f}%"),
+        ("v500_ov_mg27_vb_abst", f"{100*c500['OVERALL_500']['medgemma_27b_it_verbal']['cvplus_global']['abstention_rate']:.1f}%"),
+        ("v500_ov_mg27_vb_tie", str(c500['OVERALL_500']['medgemma_27b_it_verbal']['largest_tie_group'])),
+        ("v500_ov_q32_lp_auc", f"{c500['OVERALL_500']['qwen2_5_vl_32b_logprob']['auroc']:.4f}"),
+        ("v500_ov_q32_vb_auc", f"{c500['OVERALL_500']['qwen2_5_vl_32b_verbal']['auroc']:.4f}"),
+        ("v500_ov_q32_lp_abst", f"{100*c500['OVERALL_500']['qwen2_5_vl_32b_logprob']['cvplus_global']['abstention_rate']:.1f}%"),
+        ("v500_ov_q32_vb_abst", f"{100*c500['OVERALL_500']['qwen2_5_vl_32b_verbal']['cvplus_global']['abstention_rate']:.1f}%"),
+        ("v500_ov_q32_vb_tie", str(c500['OVERALL_500']['qwen2_5_vl_32b_verbal']['largest_tie_group'])),
+        ("v500_fst_mg27_lp_auc", f"{c500['FST_IV_VI_218']['medgemma_27b_it_logprob']['auroc']:.4f}"),
+        ("v500_fst_q32_lp_auc", f"{c500['FST_IV_VI_218']['qwen2_5_vl_32b_logprob']['auroc']:.4f}"),
+        ("v500_acr_mg27_lp_auc", f"{c500['ACRAL_113']['medgemma_27b_it_logprob']['auroc']:.4f}"),
+        ("v500_acr_mg27_lp_spec", f"{100*c500['ACRAL_113']['medgemma_27b_it_logprob']['cvplus_global']['specificity']:.1f}%"),
+        ("v500_acr_q32_lp_auc", f"{c500['ACRAL_113']['qwen2_5_vl_32b_logprob']['auroc']:.4f}"),
+        ("v500_n120_mg27_lp_auc", f"{vm['nested_120_4way']['medgemma_27b_it_logprob']['auroc']:.4f}"),
+        ("v500_n120_q32_lp_auc", f"{vm['nested_120_4way']['qwen2_5_vl_32b_logprob']['auroc']:.4f}"),
+    ])
+
+    # EG-DR-ACI checks (Tier-A internal validation + Tier-B routed targets)
+    tav = sc["tier_a_internal_controller_validation"]
+    eg = sc["ess_gated_dr_aci_by_target"]
+    checks.extend([
+        ("eg_ta_ipw10_sens", f"{100*tav['ipw_10pct_std']['sensitivity_mean']:.2f}"),
+        ("eg_ta_dr10_nobank_sens", f"{100*tav['dr_10pct_no_bank']['sensitivity_mean']:.2f}"),
+        ("eg_ta_dr5_bank_sens", f"{100*tav['dr_bank_5pct']['sensitivity_mean']:.2f}"),
+        ("eg_ta_dr10_bank_sens", f"{100*tav['dr_bank_10pct']['sensitivity_mean']:.2f}"),
+        ("eg_ta_dr20_bank_sens", f"{100*tav['dr_bank_20pct']['sensitivity_mean']:.2f}"),
+        ("eg_pooled_5_sens", f"{100*eg['TIER_B_POOLED']['routed']['audit_5pct']['sensitivity_mean']:.2f}"),
+        ("eg_pooled_10_sens", f"{100*eg['TIER_B_POOLED']['routed']['audit_10pct']['sensitivity_mean']:.2f}"),
+        ("eg_pooled_10_eff_sp", f"{100*eg['TIER_B_POOLED']['routed']['audit_10pct']['effective_specificity_mean']:.2f}"),
+        ("eg_pooled_20_sens", f"{100*eg['TIER_B_POOLED']['routed']['audit_20pct']['sensitivity_mean']:.2f}"),
+        ("eg_mra_10_sens", f"{100*eg['MRA_MIDAS']['routed']['audit_10pct']['sensitivity_mean']:.2f}"),
+        ("eg_mra_10_eff_sp", f"{100*eg['MRA_MIDAS']['routed']['audit_10pct']['effective_specificity_mean']:.2f}"),
+        ("eg_ddi_5_sens", f"{100*eg['DDI']['routed']['audit_5pct']['sensitivity_mean']:.2f}"),
+        ("eg_ddi_10_sens", f"{100*eg['DDI']['routed']['audit_10pct']['sensitivity_mean']:.2f}"),
+        ("eg_ddi_20_sens", f"{100*eg['DDI']['routed']['audit_20pct']['sensitivity_mean']:.2f}"),
+        ("eg_ddi2_5_sens", f"{100*eg['DDI2']['routed']['audit_5pct']['sensitivity_mean']:.2f}"),
+        ("eg_ddi2_10_sens", f"{100*eg['DDI2']['routed']['audit_10pct']['sensitivity_mean']:.2f}"),
+        ("eg_ddi2_10_sd", f"{100*eg['DDI2']['routed']['audit_10pct']['sensitivity_sd']:.2f}%"),
+        ("eg_ddi2_10_frz", f"{eg['DDI2']['routed']['audit_10pct']['max_consecutive_freeze_mean']:.1f}"),
+        ("eg_ddi2_20_sens", f"{100*eg['DDI2']['routed']['audit_20pct']['sensitivity_mean']:.2f}"),
+        ("eg_fst_5_sens", f"{100*eg['FST_IV_VI']['routed']['audit_5pct']['sensitivity_mean']:.2f}"),
+        ("eg_fst_10_sens", f"{100*eg['FST_IV_VI']['routed']['audit_10pct']['sensitivity_mean']:.2f}"),
+        ("eg_fst_20_sens", f"{100*eg['FST_IV_VI']['routed']['audit_20pct']['sensitivity_mean']:.2f}"),
     ])
 
     # Phase 4: Category-routed RAG v2 & MedSAM 869/877
@@ -427,7 +471,7 @@ def main() -> int:
             reader = pypdf.PdfReader(str(pdf_path))
             pdf_txt = "\n".join((p.extract_text() or "") for p in reader.pages)
             pdf_txt_norm = pdf_txt.replace("\u2212", "-").replace("–", "-")
-            for tok in ["-1.106", "-1.205", "94.64%", "93.64%", "94.25%", "88.82%", "88.90%"]:
+            for tok in ["-1.106", "-1.205", "95.53", "98.97", "96.09", "0.6140", "0.6495", "30.7%"]:
                 if tok not in pdf_txt_norm:
                     pdf_missing_tokens.append(tok)
         except Exception as exc:

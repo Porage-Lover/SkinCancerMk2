@@ -369,3 +369,108 @@ def test_online_aci_selective_labeling_vs_ipw_audit():
     assert ipw["effective_specificity_mean"] < ipw["specificity_mean"]
     assert ipw["effective_referral_mean"] > ipw["referral_mean"]
     assert ipw["clip_lower"] == -1.0
+
+
+def test_ess_gated_dr_aci_unbiasedness_routing_and_variance_reduction():
+    import pandas as pd
+    from backend.services.shift_conformal import (
+        run_dr_aci_simulation,
+        run_ess_gated_shift_controller,
+        run_online_aci_simulation,
+    )
+
+    # 1. Exact AIPW conditional expectation unbiasedness test across miscalibrated p_hat
+    rng = np.random.default_rng(123)
+    alpha_fn = 0.05
+    audit_rate = 0.10
+    for y_true in (0, 1):
+        for p_hat in (0.05, 0.35, 0.85):  # arbitrarily miscalibrated control variates
+            a_draws = (rng.random(200_000) < audit_rate).astype(np.float64)
+            aipw_vals = -(1.0 - alpha_fn) * (p_hat + (a_draws / audit_rate) * (y_true - p_hat))
+            expected = -y_true * (1.0 - alpha_fn)
+            assert np.mean(aipw_vals) == pytest.approx(expected, abs=0.025)
+
+    # 2. Synthetic source/target DataFrames for routing and variance-reduction checks
+    n_cal = 120
+    cal_df = pd.DataFrame(
+        {
+            "patient_uid": [f"C_{i}" for i in range(n_cal)],
+            "modality": [Modality.CLINICAL.value] * n_cal,
+            "anatomical_domain": [AnatomicalDomain.NON_ACRAL_CUTANEOUS.value] * n_cal,
+            "fst_clinician": [2] * n_cal,
+            "malignancy_binary": [1] * 60 + [0] * 60,
+            "p_mal": np.concatenate(
+                [rng.uniform(0.65, 0.98, 60), rng.uniform(0.02, 0.35, 60)]
+            ),
+            "z_joint": [rng.normal(0.0, 1.0, size=8).astype(np.float32) for _ in range(n_cal)],
+        }
+    )
+    n_tgt = 200
+    tgt_df = pd.DataFrame(
+        {
+            "patient_uid": [f"T_{i}" for i in range(n_tgt)],
+            "modality": [Modality.CLINICAL.value] * n_tgt,
+            "anatomical_domain": [AnatomicalDomain.NON_ACRAL_CUTANEOUS.value] * n_tgt,
+            "fst_clinician": [5] * n_tgt,
+            "malignancy_binary": [1] * 100 + [0] * 100,
+            "p_mal": np.concatenate(
+                [rng.uniform(0.15, 0.70, 100), rng.uniform(0.02, 0.45, 100)]
+            ),
+            "z_joint": [rng.normal(3.0, 1.0, size=8).astype(np.float32) for _ in range(n_tgt)],
+        }
+    )
+
+    # High-ESS mocked WCP result routes to WCP_ZERO_LABEL (0 audits)
+    high_ess_wcp = {
+        "ess_ratio_all": 0.15,
+        "ess_source_all": 150.0,
+        "domain_clf_auroc": 0.92,
+        "wcp_label_free": {
+            "sensitivity": 0.96,
+            "specificity": 0.25,
+            "abstention_rate": 0.55,
+            "referral_burden": 0.65,
+        },
+    }
+    routed_wcp = run_ess_gated_shift_controller(
+        cal_df, tgt_df, wcp_result=high_ess_wcp, audit_rate=0.10, n_perms=5, seed=42
+    )
+    assert routed_wcp["routed_method"] == "WCP_ZERO_LABEL"
+    assert routed_wcp["gate_passed"] is True
+    assert routed_wcp["n_discharges_audited_mean"] == 0.0
+
+    # Low-ESS mocked WCP result routes to DR_ACI_BANK
+    low_ess_wcp = {
+        "ess_ratio_all": 0.03,
+        "ess_source_all": 30.0,
+        "domain_clf_auroc": 0.999,
+        "wcp_label_free": {
+            "sensitivity": 1.0,
+            "specificity": 0.0,
+            "abstention_rate": 0.99,
+            "referral_burden": 1.0,
+        },
+    }
+    routed_dr = run_ess_gated_shift_controller(
+        cal_df, tgt_df, wcp_result=low_ess_wcp, audit_rate=0.10, delay=10, n_perms=10, seed=42
+    )
+    assert routed_dr["routed_method"] == "DR_ACI_BANK"
+    assert routed_dr["gate_passed"] is False
+
+    # DR-ACI+Bank beats naive_selective sensitivity and lowers SD vs unscaled IPW-ACI
+    naive = run_online_aci_simulation(
+        cal_df, tgt_df, alpha_fn=0.05, alpha_fp=0.15, gamma=0.01, delay=10, n_perms=15, seed=42,
+        feedback_mode="naive_selective",
+    )
+    ipw = run_online_aci_simulation(
+        cal_df, tgt_df, alpha_fn=0.05, alpha_fp=0.15, gamma=0.01, delay=10, n_perms=15, seed=42,
+        feedback_mode="ipw_audit", audit_rate=0.10,
+    )
+    dr = run_dr_aci_simulation(
+        cal_df, tgt_df, alpha_fn=0.05, alpha_fp=0.15, alpha0=0.01, gamma=0.01, audit_rate=0.10,
+        delay=10, n_perms=15, seed=42, variance_scale_step=True, use_online_target_bank=True,
+    )
+    assert dr["sensitivity_mean"] > naive["sensitivity_mean"]
+    assert dr["sensitivity_sd"] <= ipw["sensitivity_sd"] + 1e-6
+    assert dr["target_bank_active_frac_mean"] > 0.0
+    assert dr["gamma_eff"] == pytest.approx(0.01 * np.sqrt(0.10), abs=1e-9)

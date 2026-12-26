@@ -97,7 +97,7 @@ def generate_fig1_architecture() -> None:
     _box(ax, 0.39, 0.23, 0.16, 0.26, "Dual-View Stack", "Missing-metadata masking\n6-token fusion Transformer\nval-fit logistic stacking\nTemperature-scaled risk", fc="#FFFFFF", ec=OI["blue"], lw=1.05)
     ax.text(0.47, 0.135, "Tier-A training only\n(MRA-MIDAS, DDI, DDI-2\n100% outside training)", ha="center", va="center", fontsize=4.6, color=OI["gray"], linespacing=1.22)
 
-    _box(ax, 0.59, 0.44, 0.17, 0.39, "Adaptive Conformal", "Exact Vovk quantile $S_{(k)}$\n" + r"$\alpha_{\mathrm{fn}}$ = 0.05  |  $\alpha_{\mathrm{fp}}$ = 0.15" + "\n\n• Label-free WCP (ESS)\n• Unclipped IPW-ACI\n  " + r"($\alpha_t \leq 0 \rightarrow q_1 = 1$)" + "\n• 50% site-cal Mondrian", fc=OI["safe_tint"], ec=OI["green"], title_color="#005F45", lw=1.05)
+    _box(ax, 0.59, 0.44, 0.17, 0.39, "ESS-Gated Conformal", "Exact Vovk quantile $S_{(k)}$\n" + r"$\alpha_{\mathrm{fn}}$ = 0.05  |  $\alpha_{\mathrm{fp}}$ = 0.15" + "\n\nEG-DR-ACI (unlabeled gate):\n• High ESS: WCP (0 lbl/aud)\n• Low ESS: DR-ACI + Bank\n" + r"  (AIPW, $\sqrt{\pi}$ step)" + "\n• 50% site-cal Mondrian", fc=OI["safe_tint"], ec=OI["green"], title_color="#005F45", lw=1.05, body_size=4.4)
     _box(ax, 0.59, 0.26, 0.17, 0.11, "Low-Risk Monitor", "Prediction set = {benign}", fc="#FFFFFF", ec=OI["green"], title_color="#005F45", body_size=4.6)
     _box(ax, 0.59, 0.14, 0.17, 0.10, "Abstain / Refer", r"Set = {benign, malignant} / $\emptyset$", fc=OI["warn_tint"], ec=OI["orange"], title_color="#9C6500", body_size=4.6)
     _box(ax, 0.59, 0.02, 0.17, 0.10, "High-Risk Biopsy", "Prediction set = {malignant}", fc=OI["alert_tint"], ec=OI["vermilion"], title_color=OI["vermilion"], body_size=4.6)
@@ -205,7 +205,7 @@ def generate_fig2_external_conformal_and_adaptation(stats: dict) -> None:
     ax_b1.legend(frameon=True, facecolor="#FFFFFF", framealpha=0.92, edgecolor="none", ncol=1, loc="center right", bbox_to_anchor=(0.99, 0.56), fontsize=3.6, handlelength=1.1)
     ax_b1.spines["top"].set_visible(False); ax_b1.spines["right"].set_visible(False)
 
-    # Dedicated multi-cohort streaming ACI strip (unclipped, d=10, gamma=0.01, ± SD across 20 permutations)
+    # Dedicated multi-cohort streaming shift control strip (d=10, gamma=0.01, ± SD across 20 permutations)
     aci_cohorts = [
         ("Pooled\n(2,261)", "TIER_B_POOLED"),
         ("MRA\n(960)", "MRA_MIDAS"),
@@ -213,23 +213,27 @@ def generate_fig2_external_conformal_and_adaptation(stats: dict) -> None:
         ("DDI-2\n(645)", "DDI2"),
     ]
     regimes = [
-        ("Naive π=0", "naive_selective", OI["light_gray"]),
-        ("IPW 10%", "ipw_audit_10pct", OI["orange"]),
-        ("IPW 20%", "ipw_audit_20pct", OI["blue"]),
-        ("Oracle (UB)", "oracle", OI["green"]),
+        ("Naive π=0", "naive_selective", OI["light_gray"], "fb"),
+        ("IPW 10%", "ipw_audit_10pct", OI["orange"], "fb"),
+        ("EG-DR-ACI 10%", "audit_10pct", OI["blue"], "eg"),
+        ("Oracle (UB)", "oracle", OI["green"], "fb"),
     ]
     xf = np.arange(len(aci_cohorts))
     bw = 0.19
-    for r_i, (r_lbl, r_key, r_col) in enumerate(regimes):
-        mu_r = [100.0 * sh["online_aci_feedback_regimes"][ck][r_key]["sensitivity_mean"] for _, ck in aci_cohorts]
-        sd_r = [100.0 * sh["online_aci_feedback_regimes"][ck][r_key]["sensitivity_sd"] for _, ck in aci_cohorts]
+    for r_i, (r_lbl, r_key, r_col, src_kind) in enumerate(regimes):
+        if src_kind == "fb":
+            mu_r = [100.0 * sh["online_aci_feedback_regimes"][ck][r_key]["sensitivity_mean"] for _, ck in aci_cohorts]
+            sd_r = [100.0 * sh["online_aci_feedback_regimes"][ck][r_key]["sensitivity_sd"] for _, ck in aci_cohorts]
+        else:
+            mu_r = [100.0 * sh["ess_gated_dr_aci_by_target"][ck]["routed"][r_key]["sensitivity_mean"] for _, ck in aci_cohorts]
+            sd_r = [100.0 * sh["ess_gated_dr_aci_by_target"][ck]["routed"][r_key]["sensitivity_sd"] for _, ck in aci_cohorts]
         ax_b2.bar(xf + (r_i - 1.5) * bw, mu_r, width=bw, yerr=sd_r, capsize=1.2, error_kw=dict(lw=0.55, ecolor="#222222"), color=r_col, edgecolor="#222222", lw=0.32, label=r_lbl)
     ax_b2.axhline(95.0, color="#666666", lw=0.6, ls=":")
     ax_b2.set_xticks(xf, [lbl for lbl, _ in aci_cohorts], fontsize=3.7)
-    ax_b2.set_xlabel("Unclipped ACI sens. ± SD (d=10)", fontsize=4.6)
+    ax_b2.set_xlabel("Streaming shift control sens. ± SD (d=10)", fontsize=4.3)
     ax_b2.tick_params(axis="y", labelleft=False)
     ax_b2.grid(axis="y", color="#EAEAEA", lw=0.5)
-    ax_b2.legend(frameon=True, facecolor="#FFFFFF", framealpha=0.92, edgecolor="none", ncol=2, loc="lower center", bbox_to_anchor=(0.5, 0.01), fontsize=3.25, handlelength=0.7, columnspacing=0.45)
+    ax_b2.legend(frameon=True, facecolor="#FFFFFF", framealpha=0.92, edgecolor="none", ncol=2, loc="lower center", bbox_to_anchor=(0.5, 0.01), fontsize=3.05, handlelength=0.7, columnspacing=0.4)
     ax_b2.spines["top"].set_visible(False); ax_b2.spines["right"].set_visible(False)
 
     # Panel c: Pareto curves (alpha_fn sweep)
@@ -317,82 +321,90 @@ def generate_fig3_vlm_fair_benchmark(stats: dict) -> None:
     emap = dict(zip(ens["lesion_uid"].astype(str), ens["p_mal"].to_numpy(dtype=np.float64)))
     y = pool["malignancy_binary"].to_numpy(dtype=np.int64)
     p_ens = np.array([emap[str(u)] for u in pool["lesion_uid"]], dtype=np.float64)
-    p_q7 = vpreds[vpreds["model_tag"] == "qwen2_5_vl_7b"].set_index("lesion_uid").loc[pool["lesion_uid"], "p_logprob"].to_numpy(dtype=np.float64)
-    p_q3 = vpreds[vpreds["model_tag"] == "qwen2_5_vl_3b_instruct"].set_index("lesion_uid").loc[pool["lesion_uid"], "p_logprob"].to_numpy(dtype=np.float64)
-    p_mg = vpreds[vpreds["model_tag"] == "medgemma_4b_it"].set_index("lesion_uid").loc[pool["lesion_uid"], "p_logprob"].to_numpy(dtype=np.float64)
-    p_mgv = vpreds[vpreds["model_tag"] == "medgemma_4b_it"].set_index("lesion_uid").loc[pool["lesion_uid"], "p_verbal"].to_numpy(dtype=np.float64)
+    def _vcol(tag: str, col: str) -> np.ndarray:
+        return vpreds[vpreds["model_tag"] == tag].set_index("lesion_uid").loc[pool["lesion_uid"], col].to_numpy(dtype=np.float64)
 
-    # Panel a: Powered N=500 ROC curves (Ensemble + 2 open vendors: MedGemma-4B + Qwen2.5-VL-7B/3B)
+    p_q7 = _vcol("qwen2_5_vl_7b", "p_logprob")
+    p_q32 = _vcol("qwen2_5_vl_32b", "p_logprob")
+    p_mg4 = _vcol("medgemma_4b_it", "p_logprob")
+    p_mg27 = _vcol("medgemma_27b_it", "p_logprob")
+    p_mg27v = _vcol("medgemma_27b_it", "p_verbal")
+
+    # Panel a: Powered N=500 ROC curves (Ensemble + 3B-32B open-weights VLMs)
     ax_a = axes[0]
     for s_arr, key, lbl, col, ls in [
         (p_ens, "p_mal_ensemble", "Ensemble", OI["blue"], "-"),
         (p_q7, "qwen2_5_vl_7b_logprob", "Qwen-7B (lp)", OI["vermilion"], "--"),
-        (p_q3, "qwen2_5_vl_3b_instruct_logprob", "Qwen-3B (lp)", OI["green"], "-."),
-        (p_mgv, "medgemma_4b_it_verbal", "MedGemma (vb)", OI["purple"], ":"),
-        (p_mg, "medgemma_4b_it_logprob", "MedGemma (lp)", OI["orange"], (0, (3, 1, 1, 1))),
+        (p_q32, "qwen2_5_vl_32b_logprob", "Qwen-32B (lp)", OI["sky"], "-."),
+        (p_mg4, "medgemma_4b_it_logprob", "MG-4B (lp)", OI["orange"], (0, (3, 1, 1, 1))),
+        (p_mg27, "medgemma_27b_it_logprob", "MG-27B (lp)", OI["green"], (0, (5, 1))),
+        (p_mg27v, "medgemma_27b_it_verbal", "MG-27B (vb)", OI["purple"], ":"),
     ]:
         fpr, tpr, _ = roc_curve(y, s_arr)
         d = ov5[key]
-        ax_a.plot(fpr, tpr, color=col, ls=ls, lw=1.08, label=f"{lbl} ({d['auroc']:.3f})")
+        ax_a.plot(fpr, tpr, color=col, ls=ls, lw=1.02, label=f"{lbl} ({d['auroc']:.3f})")
     ax_a.plot([0, 1], [0, 1], color="#888888", lw=0.65, ls=":")
     ax_a.set_xlabel("False-positive rate (1 − spec.)")
     ax_a.set_ylabel("True-positive rate (sens.)")
     ax_a.set_xlim(-0.02, 1.02); ax_a.set_ylim(-0.02, 1.02)
     ax_a.grid(True, color="#EAEAEA", lw=0.5)
-    ax_a.legend(frameon=True, facecolor="#FFFFFF", framealpha=0.92, edgecolor="none", loc="lower right", fontsize=3.75, handlelength=1.4)
+    ax_a.legend(frameon=True, facecolor="#FFFFFF", framealpha=0.92, edgecolor="none", loc="lower right", fontsize=3.45, handlelength=1.35)
     ax_a.set_title("a", loc="left", fontweight="bold", fontsize=9, x=-0.20)
     ax_a.spines["top"].set_visible(False); ax_a.spines["right"].set_visible(False)
 
-    # Panel b: Token-Logprob vs Verbalized Conformal Efficiency Ablation (5-fold CV+ on N=500)
+    # Panel b: 3B-32B Verbalized Tie Collapse vs Exact Logprobs (5-fold CV+ on N=500)
     ax_b = axes[1]
     ab_items = [
         (f"Ens.\n({ov5['p_mal_ensemble']['n_unique_scores']})", "p_mal_ensemble", OI["blue"]),
-        (f"MG\nlp\n({ov5['medgemma_4b_it_logprob']['n_unique_scores']})", "medgemma_4b_it_logprob", OI["orange"]),
-        (f"MG\nvb\n({ov5['medgemma_4b_it_verbal']['n_unique_scores']})", "medgemma_4b_it_verbal", OI["purple"]),
-        (f"Q7B\nlp\n({ov5['qwen2_5_vl_7b_logprob']['n_unique_scores']})", "qwen2_5_vl_7b_logprob", OI["vermilion"]),
-        (f"Q7B\nvb\n({ov5['qwen2_5_vl_7b_verbal']['n_unique_scores']})", "qwen2_5_vl_7b_verbal", "#F0A830"),
-        (f"Q3B\nlp\n({ov5['qwen2_5_vl_3b_instruct_logprob']['n_unique_scores']})", "qwen2_5_vl_3b_instruct_logprob", OI["green"]),
-        (f"Q3B\nvb\n({ov5['qwen2_5_vl_3b_instruct_verbal']['n_unique_scores']})", "qwen2_5_vl_3b_instruct_verbal", OI["light_gray"]),
+        (f"MG4\nlp\n({ov5['medgemma_4b_it_logprob']['n_unique_scores']})", "medgemma_4b_it_logprob", OI["orange"]),
+        (f"MG4\nvb\n({ov5['medgemma_4b_it_verbal']['n_unique_scores']})", "medgemma_4b_it_verbal", "#F0C080"),
+        (f"MG27\nlp\n({ov5['medgemma_27b_it_logprob']['n_unique_scores']})", "medgemma_27b_it_logprob", OI["green"]),
+        (f"MG27\nvb\n({ov5['medgemma_27b_it_verbal']['n_unique_scores']})", "medgemma_27b_it_verbal", "#8CD1B8"),
+        (f"Q7\nlp\n({ov5['qwen2_5_vl_7b_logprob']['n_unique_scores']})", "qwen2_5_vl_7b_logprob", OI["vermilion"]),
+        (f"Q7\nvb\n({ov5['qwen2_5_vl_7b_verbal']['n_unique_scores']})", "qwen2_5_vl_7b_verbal", "#F2A880"),
+        (f"Q32\nlp\n({ov5['qwen2_5_vl_32b_logprob']['n_unique_scores']})", "qwen2_5_vl_32b_logprob", OI["sky"]),
+        (f"Q32\nvb\n({ov5['qwen2_5_vl_32b_verbal']['n_unique_scores']})", "qwen2_5_vl_32b_verbal", "#BCE0F5"),
     ]
     xb = np.arange(len(ab_items))
     abst_v = [100.0 * ov5[k]["cvplus_global"]["abstention_rate"] for _, k, _ in ab_items]
     spec_v = [100.0 * ov5[k]["cvplus_global"]["specificity"] for _, k, _ in ab_items]
-    bars = ax_b.bar(xb, abst_v, width=0.62, color=[c for _, _, c in ab_items], edgecolor="#222222", lw=0.40, label="Abstention (%)")
-    ax_b.plot(xb, spec_v, "D", mfc="white", mec="#000000", mew=0.6, markersize=3.0, zorder=5, label="Specificity (%)")
+    bars = ax_b.bar(xb, abst_v, width=0.66, color=[c for _, _, c in ab_items], edgecolor="#222222", lw=0.38, label="Abstention (%)")
+    ax_b.plot(xb, spec_v, "D", mfc="white", mec="#000000", mew=0.55, markersize=2.6, zorder=5, label="Specificity (%)")
     for rect, av in zip(bars, abst_v):
-        ax_b.text(rect.get_x() + rect.get_width() / 2, av + 1.8, f"{av:.0f}%", ha="center", va="bottom", fontsize=3.45)
-    ax_b.set_xticks(xb, [lbl for lbl, _, _ in ab_items], fontsize=3.7)
+        ax_b.text(rect.get_x() + rect.get_width() / 2, av + 1.8, f"{av:.0f}%", ha="center", va="bottom", fontsize=3.1)
+    ax_b.set_xticks(xb, [lbl for lbl, _, _ in ab_items], fontsize=3.25)
     ax_b.set_ylabel(r"CV+ Abstention (%)  |  $\diamond$ Spec. (%)")
-    ax_b.set_ylim(0, 115)
+    ax_b.set_ylim(0, 118)
     ax_b.grid(axis="y", color="#EAEAEA", lw=0.5)
-    ax_b.legend(frameon=False, loc="upper left", fontsize=3.9, handlelength=0.9)
+    ax_b.legend(frameon=False, loc="upper left", fontsize=3.8, handlelength=0.9)
     ax_b.set_title("b", loc="left", fontweight="bold", fontsize=9, x=-0.16)
     ax_b.spines["top"].set_visible(False); ax_b.spines["right"].set_visible(False)
 
-    # Panel c: Powered Subgroups (N=500) + Nested 120 Multi-Vendor Comparison (both MedGemma lp & vb shown!)
+    # Panel c: Powered Subgroups (N=500) + Nested 120 Scaling & Multi-Vendor Comparison
     ax_c = axes[2]
     n120 = v500["nested_120_4way"]
     c_fst = v500["cohorts_500"]["FST_IV_VI_218"]
     c_acr = v500["cohorts_500"]["ACRAL_113"]
     groups_c = [
-        ("All\n(500)", ov5["p_mal_ensemble"]["auroc"], ov5["medgemma_4b_it_logprob"]["auroc"], ov5["medgemma_4b_it_verbal"]["auroc"], ov5["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
-        ("IV–VI\n(218)", c_fst["p_mal_ensemble"]["auroc"], c_fst["medgemma_4b_it_logprob"]["auroc"], c_fst["medgemma_4b_it_verbal"]["auroc"], c_fst["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
-        ("Acral\n(113)", c_acr["p_mal_ensemble"]["auroc"], c_acr["medgemma_4b_it_logprob"]["auroc"], c_acr["medgemma_4b_it_verbal"]["auroc"], c_acr["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
-        ("Nest.\n(120)", n120["p_mal_ensemble"]["auroc"], n120["medgemma_4b_it_logprob"]["auroc"], n120["medgemma_4b_it_verbal"]["auroc"], n120["qwen2_5_vl_7b_logprob"]["auroc"], n120["gemini_3_5_flash_verbal"]["auroc"]),
+        ("All\n(500)", ov5["p_mal_ensemble"]["auroc"], ov5["medgemma_27b_it_logprob"]["auroc"], ov5["medgemma_4b_it_logprob"]["auroc"], ov5["qwen2_5_vl_32b_logprob"]["auroc"], ov5["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
+        ("IV–VI\n(218)", c_fst["p_mal_ensemble"]["auroc"], c_fst["medgemma_27b_it_logprob"]["auroc"], c_fst["medgemma_4b_it_logprob"]["auroc"], c_fst["qwen2_5_vl_32b_logprob"]["auroc"], c_fst["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
+        ("Acral\n(113)", c_acr["p_mal_ensemble"]["auroc"], c_acr["medgemma_27b_it_logprob"]["auroc"], c_acr["medgemma_4b_it_logprob"]["auroc"], c_acr["qwen2_5_vl_32b_logprob"]["auroc"], c_acr["qwen2_5_vl_7b_logprob"]["auroc"], np.nan),
+        ("Nest.\n(120)", n120["p_mal_ensemble"]["auroc"], n120["medgemma_27b_it_logprob"]["auroc"], n120["medgemma_4b_it_logprob"]["auroc"], n120["qwen2_5_vl_32b_logprob"]["auroc"], n120["qwen2_5_vl_7b_logprob"]["auroc"], n120["gemini_3_5_flash_verbal"]["auroc"]),
     ]
     xc = np.arange(len(groups_c))
-    w = 0.165
-    ax_c.bar(xc - 2.0 * w, [g[1] for g in groups_c], width=w, color=OI["blue"], edgecolor="#222222", lw=0.32, label="Ensemble")
-    ax_c.bar(xc - 1.0 * w, [g[2] for g in groups_c], width=w, color=OI["orange"], edgecolor="#222222", lw=0.32, label="MedGemma (lp)")
-    ax_c.bar(xc + 0.0 * w, [g[3] for g in groups_c], width=w, color=OI["purple"], edgecolor="#222222", lw=0.32, label="MedGemma (vb)")
-    ax_c.bar(xc + 1.0 * w, [g[4] for g in groups_c], width=w, color=OI["vermilion"], edgecolor="#222222", lw=0.32, label="Qwen-7B (lp)")
-    ax_c.bar([3 + 2.0 * w], [groups_c[3][5]], width=w, color=OI["green"], edgecolor="#222222", lw=0.32, label="Gemini 3.5 F.")
+    w = 0.135
+    ax_c.bar(xc - 2.5 * w, [g[1] for g in groups_c], width=w, color=OI["blue"], edgecolor="#222222", lw=0.30, label="Ensemble")
+    ax_c.bar(xc - 1.5 * w, [g[2] for g in groups_c], width=w, color=OI["green"], edgecolor="#222222", lw=0.30, label="MG-27B (lp)")
+    ax_c.bar(xc - 0.5 * w, [g[3] for g in groups_c], width=w, color=OI["orange"], edgecolor="#222222", lw=0.30, label="MG-4B (lp)")
+    ax_c.bar(xc + 0.5 * w, [g[4] for g in groups_c], width=w, color=OI["sky"], edgecolor="#222222", lw=0.30, label="Qwen-32B (lp)")
+    ax_c.bar(xc + 1.5 * w, [g[5] for g in groups_c], width=w, color=OI["vermilion"], edgecolor="#222222", lw=0.30, label="Qwen-7B (lp)")
+    ax_c.bar([3 + 2.5 * w], [groups_c[3][6]], width=w, color=OI["purple"], edgecolor="#222222", lw=0.30, label="Gemini 3.5 F.")
     ax_c.axhline(0.5, color="#888888", lw=0.6, ls=":")
     ax_c.set_xticks(xc, [g[0] for g in groups_c], fontsize=4.3)
     ax_c.set_ylabel("AUROC")
-    ax_c.set_ylim(0.35, 1.11)
+    ax_c.set_ylim(0.35, 1.14)
     ax_c.grid(axis="y", color="#EAEAEA", lw=0.5)
-    ax_c.legend(frameon=False, ncol=2, loc="upper left", fontsize=3.25, handlelength=0.7, columnspacing=0.4)
+    ax_c.legend(frameon=False, ncol=2, loc="upper left", fontsize=3.15, handlelength=0.7, columnspacing=0.4)
     ax_c.set_title("c", loc="left", fontweight="bold", fontsize=9, x=-0.18)
     ax_c.spines["top"].set_visible(False); ax_c.spines["right"].set_visible(False)
 

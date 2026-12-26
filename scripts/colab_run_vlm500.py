@@ -34,11 +34,14 @@ def _resolve_primary_image(row: Any, project_root: Path) -> Path:
         val = getattr(row, col, None)
         if val is not None and not (isinstance(val, float) and np.isnan(val)) and str(val).strip():
             p = Path(str(val).strip())
-            if p.exists():
-                return p
-            alt = project_root / str(val).strip()
-            if alt.exists():
-                return alt
+            for candidate in (
+                p,
+                project_root / str(val).strip(),
+                project_root / "vlm500_imgs" / p.name,
+                Path("/content/vlm500_imgs") / p.name,
+            ):
+                if candidate.exists():
+                    return candidate
     raise FileNotFoundError(f"No image found for lesion_uid={row.lesion_uid}")
 
 
@@ -154,19 +157,15 @@ def _load_medical_vlm(candidates: list[str], hf_token: Optional[str]):
 
 
 def _load_specific_vlm(model_id: str, hf_token: Optional[str]):
-    """Load Qwen2.5-VL, MedGemma (Gemma-3), or Llama-3.2-Vision cleanly on L4 (22 GiB)."""
+    """Load Qwen2.5-VL, MedGemma (Gemma-3), or Llama-3.2-Vision cleanly.
+
+    Frontier 27B/32B models strictly require native bfloat16 on >=68 GiB VRAM
+    (Colab H100 / A100-80GB) and raise RuntimeError rather than silently quantizing.
+    """
     from transformers import AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig
 
     ml = model_id.lower()
-    if "qwen2.5-vl" in ml:
-        from transformers import Qwen2_5_VLForConditionalGeneration
-
-        processor = AutoProcessor.from_pretrained(model_id, token=hf_token)
-        model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-            model_id, **_vram_kwargs()
-        ).eval()
-        return model, processor
-
+    is_frontier_large = ("27b" in ml) or ("32b" in ml)
     vram_gb = (
         torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
         if torch.cuda.is_available()
@@ -178,6 +177,44 @@ def _load_specific_vlm(model_id: str, hf_token: Optional[str]):
         else 0
     )
     has_native_bf16 = cc_major >= 8
+
+    if is_frontier_large:
+        if not torch.cuda.is_available() or vram_gb < 68.0:
+            raise RuntimeError(
+                f"{model_id} requires native bfloat16 on >=68 GiB VRAM "
+                f"(found CUDA={torch.cuda.is_available()}, VRAM={vram_gb:.1f} GiB). "
+                "Refusing to silently fall back to 4-bit quantization. Select Colab H100 or A100-80GB."
+            )
+        if not has_native_bf16:
+            raise RuntimeError(
+                f"{model_id} requires Ampere+ (sm_80+) native bfloat16 support (found sm_{cc_major}x)."
+            )
+        print(
+            f"Loading frontier model {model_id} in strict native bfloat16 (VRAM={vram_gb:.1f} GiB)...",
+            flush=True,
+        )
+        processor = AutoProcessor.from_pretrained(model_id, token=hf_token)
+        if "qwen2.5-vl" in ml:
+            from transformers import Qwen2_5_VLForConditionalGeneration
+
+            model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+                model_id, torch_dtype=torch.bfloat16, device_map="auto"
+            ).eval()
+        else:
+            model = AutoModelForImageTextToText.from_pretrained(
+                model_id, token=hf_token, torch_dtype=torch.bfloat16, device_map="auto"
+            ).eval()
+        return model, processor
+
+    if "qwen2.5-vl" in ml:
+        from transformers import Qwen2_5_VLForConditionalGeneration
+
+        processor = AutoProcessor.from_pretrained(model_id, token=hf_token)
+        model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+            model_id, **_vram_kwargs()
+        ).eval()
+        return model, processor
+
     compute_dt = torch.bfloat16 if has_native_bf16 else torch.float16
 
     # Check MPS (Apple Silicon) when CUDA is absent
@@ -286,10 +323,14 @@ def _encode_chat_image_inputs(processor: Any, messages: list[dict[str, Any]], rg
 
 def _model_tag_from_id(model_id: str) -> str:
     ml = model_id.lower()
+    if "medgemma-27b" in ml:
+        return "medgemma_27b_it"
     if "medgemma-4b" in ml:
         return "medgemma_4b_it"
     if "llama-3.2-11b-vision" in ml:
         return "llama_3_2_11b_vision"
+    if "qwen2.5-vl-32b" in ml:
+        return "qwen2_5_vl_32b"
     if "qwen2.5-vl-7b" in ml:
         return "qwen2_5_vl_7b"
     if "qwen2.5-vl-3b" in ml:
@@ -362,9 +403,11 @@ def _run_model_on_pool(
             {"role": "user", "content": [{"type": "image", "image": rgb}, {"type": "text", "text": v_user}]},
         ]
         inputs_v = _encode_chat_image_inputs(processor, msgs_v, rgb, model_id, dev)
-        gen_max = 48 if ("llama-3.2" in model_id.lower() or "mllama" in model_id.lower()) else (160 if "medgemma" in model_id.lower() else 64)
+        ml_lower = model_id.lower()
+        use_stop_brace = ("medgemma" in ml_lower) or ("qwen2.5-vl-32b" in ml_lower)
+        gen_max = 48 if ("llama-3.2" in ml_lower or "mllama" in ml_lower) else (160 if use_stop_brace else 64)
         with torch.inference_mode():
-            if "medgemma" in model_id.lower():
+            if use_stop_brace:
                 try:
                     gen_ids = model.generate(**inputs_v, max_new_tokens=gen_max, do_sample=False, stop_strings=["}"], tokenizer=tokenizer)
                 except TypeError:

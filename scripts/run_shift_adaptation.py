@@ -8,7 +8,12 @@ import numpy as np
 import pandas as pd
 
 from backend.core.schemas import AnatomicalDomain, TIER_B_LODO_DATASETS, derive_fst_stratum
-from backend.services.shift_conformal import evaluate_wcp_on_target, run_online_aci_simulation
+from backend.services.shift_conformal import (
+    evaluate_wcp_on_target,
+    run_dr_aci_simulation,
+    run_ess_gated_shift_controller,
+    run_online_aci_simulation,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
@@ -120,6 +125,127 @@ def main() -> int:
             flush=True,
         )
 
+    # --- Internal Tier-A cross-dataset controller validation (ZERO Tier-B involvement) ---
+    milk_cal = bp[
+        (bp["source_dataset"].str.lower() == "milk10k") & (bp["split"] == "cal")
+    ].reset_index(drop=True)
+    derm7_eval = bp[
+        (bp["source_dataset"].str.lower() == "derm7pt") & (bp["split"].isin(["cal", "test"]))
+    ].reset_index(drop=True)
+    print(
+        f"\n=== Internal Tier-A Controller Validation: MILK10k cal (n={len(milk_cal)}) -> "
+        f"Derm7pt cal+test (n={len(derm7_eval)}, n_mal={int(derm7_eval['malignancy_binary'].sum())}) ===",
+        flush=True,
+    )
+    tier_a_wcp = evaluate_wcp_on_target(milk_cal, derm7_eval, alpha_fn=0.05, alpha_fp=0.15, n_splits=5, seed=42)
+    tier_a_ipw10 = run_online_aci_simulation(
+        milk_cal, derm7_eval, alpha_fn=0.05, alpha_fp=0.15, gamma=0.01, delay=10,
+        n_perms=20, seed=42, feedback_mode="ipw_audit", audit_rate=0.10, clip_lower=-1.0, clip_upper=1.0,
+    )
+    tier_a_dr10_nobank = run_dr_aci_simulation(
+        milk_cal, derm7_eval, alpha_fn=0.05, alpha_fp=0.15, alpha0=0.01, gamma=0.01,
+        audit_rate=0.10, delay=10, n_perms=20, seed=42, variance_scale_step=True,
+        use_online_target_bank=False,
+    )
+    tier_a_dr_bank: dict[str, Any] = {}
+    for ar in (0.05, 0.10, 0.20):
+        ak = f"dr_bank_{int(round(ar * 100))}pct"
+        tier_a_dr_bank[ak] = run_dr_aci_simulation(
+            milk_cal, derm7_eval, alpha_fn=0.05, alpha_fp=0.15, alpha0=0.01, gamma=0.01,
+            audit_rate=ar, delay=10, n_perms=20, seed=42, variance_scale_step=True,
+            use_online_target_bank=True, min_target_mal_for_bank=20,
+        )
+    tier_a_val: dict[str, Any] = {
+        "source_cohort": "milk10k_cal",
+        "n_source": int(len(milk_cal)),
+        "target_cohort": "derm7pt_cal_test",
+        "n_target": int(len(derm7_eval)),
+        "n_target_mal": int(derm7_eval["malignancy_binary"].sum()),
+        "wcp": tier_a_wcp,
+        "ipw_10pct_std": tier_a_ipw10,
+        "dr_10pct_no_bank": tier_a_dr10_nobank,
+        **tier_a_dr_bank,
+    }
+    print(
+        f"  [Tier-A] IPW10 std      : sens={100*tier_a_ipw10['sensitivity_mean']:.2f}±{100*tier_a_ipw10['sensitivity_sd']:.2f}% "
+        f"eff_spec={100*tier_a_ipw10['effective_specificity_mean']:.2f}% eff_ref={100*tier_a_ipw10['effective_referral_mean']:.2f}%",
+        flush=True,
+    )
+    print(
+        f"  [Tier-A] DR10 no-bank   : sens={100*tier_a_dr10_nobank['sensitivity_mean']:.2f}±{100*tier_a_dr10_nobank['sensitivity_sd']:.2f}% "
+        f"eff_spec={100*tier_a_dr10_nobank['effective_specificity_mean']:.2f}% eff_ref={100*tier_a_dr10_nobank['effective_referral_mean']:.2f}% "
+        f"max_frz={tier_a_dr10_nobank['max_consecutive_freeze_mean']:.1f}",
+        flush=True,
+    )
+    for ak, res_a in tier_a_dr_bank.items():
+        print(
+            f"  [Tier-A] {ak:15s}: sens={100*res_a['sensitivity_mean']:.2f}±{100*res_a['sensitivity_sd']:.2f}% "
+            f"eff_spec={100*res_a['effective_specificity_mean']:.2f}% eff_ref={100*res_a['effective_referral_mean']:.2f}% "
+            f"max_frz={res_a['max_consecutive_freeze_mean']:.1f}",
+            flush=True,
+        )
+
+    # --- A priori unlabeled ESS-Gated WCP + DR-ACI+Bank (EG-DR-ACI) on Tier-B targets ---
+    print(
+        "\n=== EG-DR-ACI Controller (a priori gate: ess_ratio>=0.10 & ess_count>=100 & wcp_abst<=0.85) ===",
+        flush=True,
+    )
+    eg_dr_results: dict[str, Any] = {}
+    for name, tdf in targets.items():
+        eg_dr_results[name] = {
+            "routed": {},
+            "dr_aci_bank_standalone": {},
+            "dr_aci_no_bank_10pct": run_dr_aci_simulation(
+                tier_a_cal, tdf, alpha_fn=0.05, alpha_fp=0.15, alpha0=0.01, gamma=0.01,
+                audit_rate=0.10, delay=10, n_perms=20, seed=42, variance_scale_step=True,
+                use_online_target_bank=False,
+            ),
+        }
+        uw = wcp_results[name]["unweighted_zero_shot"]
+        wc = wcp_results[name]["wcp_label_free"]
+        ip10 = aci_feedback_results[name]["ipw_audit_10pct"]
+        print(f"\n  [{name}] (n={len(tdf)}, dom_AUC={wcp_results[name]['domain_clf_auroc']:.3f}, ESS={wcp_results[name]['ess_source_all']:.1f} [{100*wcp_results[name]['ess_ratio_all']:.1f}%])", flush=True)
+        print(
+            f"    {'UW zero-shot':22s} {'STATIC':14s} sens={100*uw['sensitivity']:6.2f}%          "
+            f"eff_spec={100*uw['specificity']:6.2f}% eff_ref={100*uw['referral_burden']:6.2f}% aud=  0.0 max_frz=  0.0",
+            flush=True,
+        )
+        print(
+            f"    {'WCP zero-label':22s} {'STATIC':14s} sens={100*wc['sensitivity']:6.2f}%          "
+            f"eff_spec={100*wc['specificity']:6.2f}% eff_ref={100*wc['referral_burden']:6.2f}% aud=  0.0 max_frz=  0.0",
+            flush=True,
+        )
+        print(
+            f"    {'IPW-10% (prev)':22s} {'IPW_AUDIT':14s} sens={100*ip10['sensitivity_mean']:6.2f}±{100*ip10['sensitivity_sd']:5.2f}% "
+            f"eff_spec={100*ip10['effective_specificity_mean']:6.2f}% eff_ref={100*ip10['effective_referral_mean']:6.2f}% "
+            f"aud={ip10['n_discharges_audited_mean']:5.1f} max_frz=  N/A",
+            flush=True,
+        )
+        for ar in (0.05, 0.10, 0.20):
+            ak = f"audit_{int(round(ar * 100))}pct"
+            eg_res = run_ess_gated_shift_controller(
+                tier_a_cal, tdf, alpha_fn=0.05, alpha_fp=0.15,
+                ess_ratio_threshold=0.10, ess_count_threshold=100.0, wcp_max_abstention_threshold=0.85,
+                alpha0=0.01, gamma=0.01, audit_rate=ar, delay=10, n_perms=20, seed=42,
+                wcp_result=wcp_results[name],
+            )
+            eg_dr_results[name]["routed"][ak] = eg_res
+            if eg_res["routed_method"] == "DR_ACI_BANK":
+                eg_dr_results[name]["dr_aci_bank_standalone"][ak] = eg_res["details"]
+            else:
+                eg_dr_results[name]["dr_aci_bank_standalone"][ak] = run_dr_aci_simulation(
+                    tier_a_cal, tdf, alpha_fn=0.05, alpha_fp=0.15, alpha0=0.01, gamma=0.01,
+                    audit_rate=ar, delay=10, n_perms=20, seed=42, variance_scale_step=True,
+                    use_online_target_bank=True, min_target_mal_for_bank=20,
+                )
+            print(
+                f"    {'EG-DR-ACI ' + str(int(round(ar * 100))) + '%':22s} {eg_res['routed_method']:14s} "
+                f"sens={100*eg_res['sensitivity_mean']:6.2f}±{100*eg_res['sensitivity_sd']:5.2f}% "
+                f"eff_spec={100*eg_res['effective_specificity_mean']:6.2f}% eff_ref={100*eg_res['effective_referral_mean']:6.2f}% "
+                f"aud={eg_res['n_discharges_audited_mean']:5.1f} max_frz={eg_res['max_consecutive_freeze_mean']:5.1f}",
+                flush=True,
+            )
+
     stats = json.loads(PAPER_STATS_PATH.read_text(encoding="utf-8"))
     stats["shift_conformal_adaptation"] = {
         "n_tier_a_cal": int(len(tier_a_cal)),
@@ -131,6 +257,20 @@ def main() -> int:
         "online_aci_by_target": aci_results,
         "online_aci_feedback_regimes": aci_feedback_results,
         "clipped_vs_unclipped_bias_check": clip_bias_check,
+        "tier_a_internal_controller_validation": tier_a_val,
+        "ess_gated_dr_aci_by_target": eg_dr_results,
+        "eg_dr_aci_config": {
+            "ess_ratio_threshold": 0.10,
+            "ess_count_threshold": 100.0,
+            "wcp_max_abstention_threshold": 0.85,
+            "alpha0": 0.01,
+            "gamma": 0.01,
+            "variance_scale_step": True,
+            "use_online_target_bank": True,
+            "min_target_mal_for_bank": 20,
+            "delay": 10,
+            "n_perms": 20,
+        },
         "recommended_aci_setting": "d10_g0.01",
     }
     PAPER_STATS_PATH.write_text(json.dumps(stats, indent=2), encoding="utf-8")
