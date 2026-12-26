@@ -360,7 +360,24 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("ca_ddi2_a05_bank_sd", f"{100*ca['DDI2']['aipw_sqrt_bank_a005']['sensitivity_sd']:.2f}%"),
         ("ca_ddi2_a05_bank_spec", f"{100*ca['DDI2']['aipw_sqrt_bank_a005']['effective_specificity_mean']:.2f}"),
         ("ca_ddi2_a05_bank_frz", f"{ca['DDI2']['aipw_sqrt_bank_a005']['max_consecutive_freeze_mean']:.1f}"),
-        ("ca_ddi2_a01_nb_sens", f"{100*ca['DDI2']['aipw_sqrt_a001_nobank']['sensitivity_mean']:.2f}%"),
+        ("ca_ddi2_a01_nb_sens", f"{100*ca['DDI2']['aipw_sqrt_a001_nobank']['sensitivity_mean']:.2f}"),
+        ("ca_pooled_ipw05_frz", f"{ca['TIER_B_POOLED']['ipw_baseline_a005']['max_consecutive_freeze_mean']:.1f}"),
+        ("ca_ddi_ipw05_frz", f"{ca['DDI']['ipw_baseline_a005']['max_consecutive_freeze_mean']:.1f}"),
+        ("ca_ddi2_ipw05_frz", f"{ca['DDI2']['ipw_baseline_a005']['max_consecutive_freeze_mean']:.1f}"),
+        ("ca_pooled_ipw01_sens", f"{100*ca['TIER_B_POOLED']['ipw_baseline_a001']['sensitivity_mean']:.2f}%"),
+        ("ca_ddi_ipw01_sens", f"{100*ca['DDI']['ipw_baseline_a001']['sensitivity_mean']:.2f}%"),
+        ("ca_ddi2_ipw01_sens", f"{100*ca['DDI2']['ipw_baseline_a001']['sensitivity_mean']:.2f}%"),
+        ("ca_pooled_ipw01_frz", f"{ca['TIER_B_POOLED']['ipw_baseline_a001']['max_consecutive_freeze_mean']:.1f}"),
+        ("ca_ddi_ipw01_frz", f"{ca['DDI']['ipw_baseline_a001']['max_consecutive_freeze_mean']:.1f}"),
+        ("ca_ddi2_ipw01_frz", f"{ca['DDI2']['ipw_baseline_a001']['max_consecutive_freeze_mean']:.1f}"),
+    ])
+
+    # Paired modality audit (MILK10k non-pigmented carcinoma inversion vs MRA-MIDAS/Derm7pt)
+    pa = vm["paired_modality_audit"]["by_dataset"]
+    checks.extend([
+        ("pa_mra_mg27", f"{pa['mra_midas']['medgemma_27b_it_logprob_auroc']:.3f}"),
+        ("pa_mra_q7", f"{pa['mra_midas']['qwen2_5_vl_7b_logprob_auroc']:.3f}"),
+        ("pa_milk_ens", f"{pa['milk10k']['ensemble_auroc']:.3f}"),
     ])
 
     # 27B / 32B modality Simpson's paradox vs biopsy conservatism diagnostics

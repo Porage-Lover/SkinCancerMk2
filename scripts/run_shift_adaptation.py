@@ -169,6 +169,21 @@ def main() -> int:
         f"spec={100*tier_a_high_ess_ctrl['wcp_label_free']['specificity']:.2f}%",
         flush=True,
     )
+    tier_a_shifted_gate_checks: dict[str, Any] = {"derm7pt": tier_a_wcp}
+    for s_ds in ("pad_ufes_20", "bald"):
+        t_ds = bp[
+            (bp["source_dataset"].str.lower() == s_ds) & (bp["split"].isin(["cal", "test"]))
+        ].reset_index(drop=True)
+        tier_a_shifted_gate_checks[s_ds] = evaluate_wcp_on_target(
+            milk_cal, t_ds, alpha_fn=0.05, alpha_fp=0.15, n_splits=5, seed=42
+        )
+        ws = tier_a_shifted_gate_checks[s_ds]
+        print(
+            f"  [Tier-A Shift] MILK10k->{s_ds:11s}: dom_AUC={ws['domain_clf_auroc']:.3f} "
+            f"ESS={ws['ess_source_all']:.1f} ({100*ws['ess_ratio_all']:.1f}%) "
+            f"WCP_abst={100*ws['wcp_label_free']['abstention_rate']:.2f}%",
+            flush=True,
+        )
     tier_a_val: dict[str, Any] = {
         "source_cohort": "milk10k_cal",
         "n_source": int(len(milk_cal)),
@@ -176,6 +191,7 @@ def main() -> int:
         "n_target": int(len(derm7_eval)),
         "n_target_mal": int(derm7_eval["malignancy_binary"].sum()),
         "wcp": tier_a_wcp,
+        "tier_a_shifted_gate_checks": tier_a_shifted_gate_checks,
         "high_ess_positive_control_milk10k_test": tier_a_high_ess_ctrl,
         "ipw_10pct_std": tier_a_ipw10,
         "dr_10pct_no_bank": tier_a_dr10_nobank,
@@ -268,6 +284,11 @@ def main() -> int:
         tdf = targets[name]
         ab = {
             "ipw_baseline_a005": aci_feedback_results[name]["ipw_audit_10pct"],
+            "ipw_baseline_a001": run_online_aci_simulation(
+                tier_a_cal, tdf, alpha_fn=0.05, alpha_fp=0.15, gamma=0.01, delay=10,
+                n_perms=20, seed=42, feedback_mode="ipw_audit", audit_rate=0.10,
+                clip_lower=-1.0, clip_upper=1.0, alpha0=0.01,
+            ),
             "aipw_only_a005": run_dr_aci_simulation(
                 tier_a_cal, tdf, alpha0=0.05, gamma=0.01, audit_rate=0.10, delay=10,
                 n_perms=20, seed=42, variance_scale_step=False, use_online_target_bank=False,

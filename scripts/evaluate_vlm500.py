@@ -304,6 +304,36 @@ def main() -> int:
             "logit_diff_std": float(np.std(diff)),
         }
 
+    # Audit 139 paired lesions (single primary dermoscopic view evaluated by VLMs; MILK10k non-pigmented carcinoma inversion)
+    paired_audit: dict[str, Any] = {"n_total": 0, "by_dataset": {}, "milk10k_dx_breakdown": []}
+    paired_df = merged[merged["modality"] == "paired"].copy()
+    paired_audit["n_total"] = int(len(paired_df))
+    for ds_name, ddf in paired_df.groupby("source_dataset"):
+        if ddf["malignancy_binary"].nunique() == 2:
+            entry: dict[str, Any] = {
+                "n": int(len(ddf)),
+                "n_mal": int(ddf["malignancy_binary"].sum()),
+                "ensemble_auroc": float(roc_auc_score(ddf["malignancy_binary"], ddf[ref_col])),
+            }
+            for tg in ("medgemma_4b_it", "medgemma_27b_it", "qwen2_5_vl_7b", "qwen2_5_vl_32b"):
+                col_tg = f"{tg}_logprob"
+                if col_tg in ddf.columns and ddf[col_tg].notna().all():
+                    entry[f"{tg}_logprob_auroc"] = float(roc_auc_score(ddf["malignancy_binary"], ddf[col_tg]))
+            paired_audit["by_dataset"][str(ds_name)] = entry
+    m68 = paired_df[paired_df["source_dataset"] == "milk10k"].copy()
+    if len(m68) > 0:
+        for (y_b, dx_c), grp in m68.groupby(["malignancy_binary", "dx_11class"]):
+            paired_audit["milk10k_dx_breakdown"].append(
+                {
+                    "malignancy_binary": int(y_b),
+                    "dx_11class": str(dx_c),
+                    "n": int(len(grp)),
+                    "medgemma_27b_mean_lp": float(grp["medgemma_27b_it_logprob"].mean()) if "medgemma_27b_it_logprob" in grp.columns else None,
+                    "qwen_7b_mean_lp": float(grp["qwen2_5_vl_7b_logprob"].mean()) if "qwen2_5_vl_7b_logprob" in grp.columns else None,
+                    "ensemble_mean_p": float(grp[ref_col].mean()),
+                }
+            )
+
     out: dict[str, Any] = {
         "reference_model_col": ref_col,
         "model_tags": tags,
@@ -312,6 +342,7 @@ def main() -> int:
         "acral_113_cvplus_tail_diagnostic": acral_cvplus_diag,
         "medgemma_acral_cvplus_diagnostic": medgemma_acral_diag,
         "scaling_diagnostics": scaling_diag,
+        "paired_modality_audit": paired_audit,
         "canonical_dermfm_vs_gemini_120_delong_p": float(dl_dz_fl["p_value"]),
     }
     if bf16_audit is not None:

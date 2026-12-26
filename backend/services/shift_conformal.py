@@ -266,6 +266,7 @@ def run_online_aci_simulation(
     audit_rate: float = 0.0,
     clip_lower: float = -1.0,
     clip_upper: float = 1.0,
+    alpha0: float | None = None,
 ) -> dict[str, Any]:
     """Simulate sequential clinic deployment with Online ACI (Gibbs & Candes, NeurIPS 2021).
 
@@ -347,6 +348,7 @@ def run_online_aci_simulation(
     sens_list, spec_list, abst_list, ref_list, alpha_end_list = [], [], [], [], []
     eff_spec_list, eff_ref_list = [], []
     obs_ref_list, aud_dis_list = [], []
+    max_freeze_list: list[float] = []
     roll_grid = np.linspace(0.0, 1.0, n_traj_points)
     traj_sens = np.zeros((n_perms, n_traj_points), dtype=np.float64)
     traj_alpha = np.zeros((n_perms, n_traj_points), dtype=np.float64)
@@ -359,13 +361,15 @@ def run_online_aci_simulation(
         for pid in perm_pats:
             order.extend(pat_groups[pid])
 
-        alpha_t = float(alpha_fn)
+        alpha_t = float(alpha_fn if alpha0 is None else alpha0)
         ref_seq = np.zeros(n_t, dtype=np.int64)
         abst_seq = np.zeros(n_t, dtype=np.int64)
         y_seq = np.zeros(n_t, dtype=np.int64)
         alpha_seq = np.zeros(n_t, dtype=np.float64)
         err_seq = np.zeros(n_t, dtype=np.float64)
         aud_seq = np.zeros(n_t, dtype=np.int64)
+        cur_freeze = 0
+        max_freeze = 0
 
         for t, row_i in enumerate(order):
             fb_t = (t - 1) if delay == 0 else (t - 1 - delay)
@@ -384,6 +388,12 @@ def run_online_aci_simulation(
                         alpha_t = float(np.clip(alpha_t + step, clip_lower, clip_upper))
 
             alpha_seq[t] = alpha_t
+            if alpha_t <= 0.0:
+                cur_freeze += 1
+                if cur_freeze > max_freeze:
+                    max_freeze = cur_freeze
+            else:
+                cur_freeze = 0
             y_val = int(tgt_y[row_i])
             p_val = float(tgt_p[row_i])
             q1 = _q_from_sorted(tgt_mal_scores[row_i], alpha_t)
@@ -413,6 +423,7 @@ def run_online_aci_simulation(
         alpha_end_list.append(alpha_t)
         obs_ref_list.append(float(n_referred))
         aud_dis_list.append(float(n_audited))
+        max_freeze_list.append(float(max_freeze))
 
         # Rolling malignant sensitivity trajectory sampled on normalized clinic progress [0, 1]
         mal_positions = np.flatnonzero(y_seq == 1)
@@ -470,6 +481,8 @@ def run_online_aci_simulation(
         "final_alpha_sd": _ms(alpha_end_list)[1],
         "n_referred_observed_mean": _ms(obs_ref_list)[0],
         "n_discharges_audited_mean": _ms(aud_dis_list)[0],
+        "max_consecutive_freeze_mean": _ms(max_freeze_list)[0],
+        "max_consecutive_freeze_sd": _ms(max_freeze_list)[1],
         "rolling_trajectory": traj_out,
     }
 
@@ -587,6 +600,7 @@ def run_dr_aci_simulation(
     sens_list, spec_list, abst_list, ref_list, alpha_end_list = [], [], [], [], []
     eff_spec_list, eff_ref_list = [], []
     obs_ref_list, aud_dis_list = [], []
+    max_freeze_list: list[float] = []
     max_freeze_list, freeze_frac_list = [], []
     bank_used_frac_list = []
 
@@ -699,6 +713,7 @@ def run_dr_aci_simulation(
         alpha_end_list.append(alpha_t)
         obs_ref_list.append(float(n_referred))
         aud_dis_list.append(float(n_audited))
+        max_freeze_list.append(float(max_freeze))
         max_freeze_list.append(float(max_freeze))
         freeze_frac_list.append(float(freeze_steps / max(1, n_t)))
         bank_used_frac_list.append(float(bank_steps / max(1, n_t)))

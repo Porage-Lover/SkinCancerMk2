@@ -36,7 +36,7 @@ Complete mapping of [manuscript.md](file:///Users/user36/Documents/Projects/Skin
 | 20a | Overall & subgroup diagnostic performance verbatim | Results (s2–s5); Tables 1–2 | Complete |
 | 20b | Calibration curves, slope, CITL, O:E, Brier, ECE (no Hosmer-Lemeshow) | Results (s2); Table 1a; Fig. 2d | Complete |
 | 21 | Ensemble-aligned DCA (specialist 10%–50% vs. primary-care 2% & Bayes) | Results (s4); Discussion; Fig. 2d | Complete |
-| 22 | Multi-vendor 3B–32B VLM-500 (5 native-bf16 models + scaling diag.) | Results (s5); Table 3; Fig. 3 | Complete |
+| 22 | Multi-vendor 3B–32B VLM-500 (5 native-bf16 models + paired/scaling diag.) | Results (s5); Table 3; Fig. 3 | Complete |
 | 23 | Module audits (MedSAM feedback, quarantined MONET, checklists, FAISS, RAG) | Results (s6–s7); Fig. 4 | Complete |
 | 24 | Prospective clinician validation scope boundary as future work | Discussion (Limitations) | Complete |
 | 25 | Interpretation of 190:1 step asymmetry, ESS collapse & acral CV+ tail | Results (s3, s5); Discussion | Complete |
