@@ -334,9 +334,9 @@ def main() -> None:
 
     subgroup_dca: dict[str, Any] = {}
     for label, se, sp in [
-        ("val_stack_tier_b_external", 0.9479, 0.2595),
-        ("val_stack_fst_iv_vi", 0.9767, 0.0629),
-        ("equal_logit_tier_b_external", 0.9479, 0.2731),
+        ("val_stack_tier_b_external", 0.9479, 0.3016),
+        ("val_stack_fst_iv_vi", 0.9767, 0.0743),
+        ("equal_logit_tier_b_external", 0.9479, 0.2853),
         ("equal_logit_fst_iv_vi", 0.9767, 0.0914),
     ]:
         subgroup_dca[label] = {}
@@ -546,19 +546,25 @@ def main() -> None:
                 fst_strata=_fst_list(tb_cal),
                 only_underpowered_below=19,
             )
-            d0_l, dms_l = [], []
+            d0_l, dms_l, d_both_l = [], [], []
+            q_mel_m = mel_guard_out["models"][m_key]["q_mel_global"]
             for (_, r), fst in zip(t_vc.iterrows(), _fst_list(t_vc)):
                 p = float(r[col])
                 res = cal_m.predict(p, Modality(str(r["modality"])), AnatomicalDomain(str(r["anatomical_domain"])), fst)
                 d0 = (p <= res.q_hat_benign) and not ((1.0 - p) <= res.q_hat_malignant)
+                d_fl = (p <= res.q_hat_benign) and not ((1.0 - p) <= max(res.q_hat_malignant, q_mel_m))
                 d0_l.append(d0)
                 dms_l.append(d0 and bool(r["val_cal_pass"]))
+                d_both_l.append(d_fl and bool(r["val_cal_pass"]))
             d0_a = np.asarray(d0_l, dtype=bool)
             dms_a = np.asarray(dms_l, dtype=bool)
+            dboth_a = np.asarray(d_both_l, dtype=bool)
             fn0 = int((d0_a & (y_vc == 1)).sum())
             fn1 = int((dms_a & (y_vc == 1)).sum())
+            fnb = int((dboth_a & (y_vc == 1)).sum())
             tn0 = int((d0_a & (y_vc == 0)).sum())
             tn1 = int((dms_a & (y_vc == 0)).sum())
+            tnb = int((dboth_a & (y_vc == 0)).sum())
             nm_v = int((y_vc == 1).sum())
             nb_v = int((y_vc == 0).sum())
             nt_v = len(y_vc)
@@ -576,6 +582,11 @@ def main() -> None:
                 "blocked_benign_discharges": int(tn0 - tn1),
                 "baseline_referral": float(1.0 - (tn0 + fn0) / nt_v),
                 "post_gate_referral": float(1.0 - (tn1 + fn1) / nt_v),
+                "joint_with_mel_floor_sensitivity": float(1.0 - fnb / nm_v),
+                "joint_with_mel_floor_fn": fnb,
+                "joint_with_mel_floor_specificity": float(tnb / nb_v),
+                "joint_with_mel_floor_tn": tnb,
+                "joint_with_mel_floor_referral": float(1.0 - (tnb + fnb) / nt_v),
             }
 
     # 8. Exact all-500 residual softmax probability-mass proof for Qwen2.5-VL-32B (5-vs-6 BPE variants)

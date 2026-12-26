@@ -407,6 +407,12 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("d17_mel_floor_dca_10pct", f"+{stats['draft15_forensic_audits']['melanoma_conditional_conformal_guard']['models']['val_logistic_stack']['dca_under_floor']['10pct']['pt_10']['conformal_floor_nb']:.4f}"),
         ("d17_q32_mass_med", f"{100*stats['draft15_forensic_audits']['vlm_qwen32b_residual_mass_proof']['median_5var_softmax_mass']:.4f}%"),
         ("d17_q32_adv_auc_max", f"{stats['draft15_forensic_audits']['vlm_qwen32b_residual_mass_proof']['adversarial_6var_auroc_max']:.4f}"),
+        # Draft 18 joint MedSAM + melanoma-floor & corrected Stack subgroup DCA
+        ("d18_joint_medsam_mel_sens", f"{100*stats['draft15_forensic_audits']['asymmetric_medsam_post_gate_all_models']['val_logistic_stack']['joint_with_mel_floor_sensitivity']:.2f}%"),
+        ("d18_joint_medsam_mel_spec", f"{100*stats['draft15_forensic_audits']['asymmetric_medsam_post_gate_all_models']['val_logistic_stack']['joint_with_mel_floor_specificity']:.2f}%"),
+        ("d18_joint_medsam_mel_ref", f"{100*stats['draft15_forensic_audits']['asymmetric_medsam_post_gate_all_models']['val_logistic_stack']['joint_with_mel_floor_referral']:.2f}%"),
+        ("d18_sub_dca_tb_base", f"+{stats['draft15_forensic_audits']['dca_subgroup_conformal']['val_stack_tier_b_external']['10pct']['pt_10']['conformal_nb']:.4f}"),
+        ("d18_sub_dca_fst_base", f"+{stats['draft15_forensic_audits']['dca_subgroup_conformal']['val_stack_fst_iv_vi']['10pct']['pt_10']['conformal_nb']:.4f}"),
     ])
 
     # Component ablation at 10% audit (isolating alpha0=0.01 vs AIPW+sqrt+Bank)
