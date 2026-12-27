@@ -676,11 +676,16 @@ def run_task_2d_zeroshot_encoders(
 
             clip_m, _, preprocess = open_clip.create_model_and_transforms(hub_id)
             tokenizer = open_clip.get_tokenizer(hub_id)
+            # transformers>=5.0 removed BertTokenizer.batch_encode_plus; shim to __call__ preserving clean_fn/strip_sep_token
+            if hasattr(tokenizer, "tokenizer") and not hasattr(tokenizer.tokenizer, "batch_encode_plus"):
+                tokenizer.tokenizer.batch_encode_plus = tokenizer.tokenizer.__call__
             clip_m = clip_m.to(dev).eval()
 
             with torch.inference_mode():
                 tok_in = tokenizer(all_texts).to(dev)
                 txt_feat = clip_m.encode_text(tok_in)
+                if isinstance(txt_feat, tuple):
+                    txt_feat = txt_feat[0]
                 txt_feat = txt_feat / txt_feat.norm(dim=-1, keepdim=True)
                 logit_scale = float(clip_m.logit_scale.exp().item()) if hasattr(clip_m, "logit_scale") else 100.0
 
