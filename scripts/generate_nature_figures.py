@@ -258,6 +258,19 @@ def generate_fig1_study_design() -> None:
     # Col 1 -> Col 2
     _arrow(ax, 0.235 + p, 0.772, 0.280 - p, 0.772, color=OI["blue"])
     _poly_arrow(ax, [(0.235 + p, 0.478), (0.258, 0.478), (0.258, 0.695), (0.280 - p, 0.695)], color=OI["orange"], ls="--")
+    ax.text(
+        0.258,
+        0.586,
+        "frozen inference",
+        ha="center",
+        va="center",
+        rotation=90,
+        fontsize=4.9,
+        color="#9C6500",
+        style="italic",
+        bbox=dict(boxstyle="round,pad=0.08", facecolor="#FFFFFF", edgecolor="none", alpha=0.92),
+        zorder=5,
+    )
     # Col 2 internal
     _arrow(ax, 0.390, 0.625 - p, 0.390, 0.560 + p, color=OI["blue"])
     _arrow(ax, 0.390, 0.315 - p, 0.390, 0.250 + p, color=OI["gray"])
@@ -542,7 +555,6 @@ def generate_fig2_transfer_melanoma_dca(stats: dict) -> None:
     flr10 = [dca_eq["10pct"][k]["conformal_mel_floor_nb"] for k in pt_keys]
     ax_d2.plot(pts_x, flr10, "-.", color=OI["purple"], lw=1.0, label="Floor 10%")
     ax_d2.axhline(0.0, color="#000000", lw=0.75, label="Treat none")
-    ax_d2.text(0.206, 0.006, "Treat none", ha="right", va="bottom", fontsize=5.0, color="#222222")
     ax_d2.set_xlabel("Threshold prob. ($p_t$)", fontsize=5.8)
     ax_d2.set_ylabel("Net clinical benefit", fontsize=5.8)
     ax_d2.set_xlim(0.04, 0.21)
@@ -555,7 +567,8 @@ def generate_fig2_transfer_melanoma_dca(stats: dict) -> None:
         plt.Line2D([0], [0], color=OI["vermilion"], marker="o", ms=2.5, lw=1.0, label="Conf. 2%"),
         plt.Line2D([0], [0], color=OI["purple"], ls="-.", lw=1.0, label="Floor 10%"),
         plt.Line2D([0], [0], color="#444444", ls="--", lw=0.95, label="Prior (2,10%)"),
-        plt.Line2D([0], [0], color="#444444", ls=":", lw=0.85, label="Treat all (all)"),
+        plt.Line2D([0], [0], color="#444444", ls=":", lw=0.85, label="Treat all"),
+        plt.Line2D([0], [0], color="#000000", ls="-", lw=0.75, label="Treat none"),
     ]
     ax_d2.legend(handles=leg_d2, frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.48, 1.01), fontsize=5.0, handlelength=0.95, columnspacing=0.45)
     ax_d2.spines["top"].set_visible(False)
@@ -742,17 +755,20 @@ def generate_fig3_shift_stress_test(stats: dict) -> None:
     # Right subpanel: Exact Vovk S_(k) vs Shifted S_(k+1) on strict single-archive BALD (n_cal_mal=21, DermFM-Zero m749!)
     bald_v = stats["option_a_v2_stats"]["draft25_audits"]["bald_single_archive_order_stat"]["dermfm_zero_m749"]["sweep"]
     alphas = ["0.05", "0.10", "0.15"]
-    x_al = np.array([0.0, 1.40, 2.80])
+    x_al = np.array([0.0, 2.05, 4.10])
     sp_ex = [100.0 * bald_v[a]["exact_Sk"]["specificity"] for a in alphas]
     sp_sh = [100.0 * bald_v[a]["shifted_Sk1"]["specificity"] for a in alphas]
-    b_sh = ax_d2.bar(x_al - 0.28, sp_sh, width=0.38, color=OI["light_gray"], edgecolor="#222222", lw=0.4, label=r"Shifted $S_{(k+1)}$")
-    b_ex = ax_d2.bar(x_al + 0.28, sp_ex, width=0.38, color=OI["green"], edgecolor="#222222", lw=0.4, label=r"Exact $S_{(k)}$")
-    for rect, v in zip(b_sh, sp_sh):
-        ax_d2.text(rect.get_x() + rect.get_width() / 2 - 0.05, v + 2.0, f"{v:.1f}", ha="center", va="bottom", fontsize=5.0)
-    for rect, v in zip(b_ex, sp_ex):
-        ax_d2.text(rect.get_x() + rect.get_width() / 2 + 0.05, v + 2.0, f"{v:.1f}", ha="center", va="bottom", fontsize=5.0, fontweight="bold")
+    b_sh = ax_d2.bar(x_al - 0.37, sp_sh, width=0.44, color=OI["light_gray"], edgecolor="#222222", lw=0.4, label=r"Shifted $S_{(k+1)}$")
+    b_ex = ax_d2.bar(x_al + 0.37, sp_ex, width=0.44, color=OI["green"], edgecolor="#222222", lw=0.4, label=r"Exact $S_{(k)}$")
+    for i_a, (r_sh, v_sh, r_ex, v_ex) in enumerate(zip(b_sh, sp_sh, b_ex, sp_ex)):
+        if abs(v_sh - v_ex) < 0.05:
+            cx = 0.5 * (r_sh.get_x() + r_sh.get_width() / 2 + r_ex.get_x() + r_ex.get_width() / 2)
+            ax_d2.text(cx, v_ex + 2.2, f"{v_ex:.1f} (both)", ha="center", va="bottom", fontsize=4.8, fontweight="bold")
+        else:
+            ax_d2.text(r_sh.get_x() + r_sh.get_width() / 2 - 0.05, v_sh + 2.0, f"{v_sh:.1f}", ha="center", va="bottom", fontsize=5.0)
+            ax_d2.text(r_ex.get_x() + r_ex.get_width() / 2 + 0.05, v_ex + 2.0, f"{v_ex:.1f}", ha="center", va="bottom", fontsize=5.0, fontweight="bold")
     ax_d2.set_xticks(x_al, [r"$\alpha_{\mathrm{fn}}$=" + a for a in alphas], fontsize=5.0)
-    ax_d2.set_xlim(-0.72, 3.52)
+    ax_d2.set_xlim(-0.98, 5.08)
     ax_d2.set_ylabel("BALD specificity (%)", fontsize=5.8)
     ax_d2.set_ylim(0, 102)
     ax_d2.text(0.5, 0.97, "BALD only (n=21)", transform=ax_d2.transAxes, ha="center", va="top", fontsize=5.0, color=OI["gray"], style="italic")

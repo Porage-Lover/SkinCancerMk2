@@ -108,7 +108,7 @@ Strict per-archive local & 3--60/site & 0.938--1.0 & 93.64 (162/173) & 97.83 (45
 \midrule
 DDI ($n = 328$) & 3 (4 all) & \multicolumn{2}{c}{0.7111} & \multicolumn{2}{c}{0.7231} & \multicolumn{2}{c}{0.7172} \\
 DDI-2 ($n = 325$) & 6 (19 all) & \multicolumn{2}{c}{0.7300} & \multicolumn{2}{c}{0.7536} & \multicolumn{2}{c}{0.7549} \\
-Tier-B External ($n = 1,139$) & 9 & \multicolumn{2}{c}{0.8151} & \multicolumn{2}{c}{0.8194} & \multicolumn{2}{c}{---} \\
+Tier-B External ($n = 1,139$) & 9 & \multicolumn{2}{c}{0.8151} & \multicolumn{2}{c}{0.8194} & \multicolumn{2}{c}{0.8027} \\
 \midrule
 \multicolumn{8}{@{}l}{\textbf{d. Internal validation overlap-exclusion sensitivity ($n = 749$ vs.\ $n = 746$)}} \\
 \midrule
@@ -147,19 +147,19 @@ Open-VLM raw vs.\ 5-fold OOF temp./Platt calibration \& 5-vs-6 token adversarial
 \begin{table}[!htbp]
 \centering
 \renewcommand{\tablename}{Supplementary Table}
-\caption{\textbf{Low-dimensional covariate-shift WCP sensitivity audit (PCA-16 embeddings [19 features] and 3-raw-logit score space [6 features], $C = 0.5$).} Five-fold patient-grouped L2 logistic domain classifiers ($C = 0.5$, clipped $[1\text{st}, 99\text{th}]$ percentiles) evaluated identically to Table~2b on primary equal-logit ($n_{\mathrm{src}} = 1,099$ Tier-A calibration lesions). Even in 6-feature logit+modality space, DDI, DDI-2 and FST IV--VI still collapse to 0.00\%--2.86\% specificity, whereas eliminating MRA-MIDAS clamping (0.2\%) drops sensitivity below 95\% (93.79\%), exposing residual concept shift beyond covariate shift.}
+\caption{\textbf{Low-dimensional and within-modality covariate-shift WCP sensitivity audit (strictly in-fold PCA-16 [19 features], 3-raw-logit score space [6 features] and within-modality clinical-only 3-logit space [3 features], $C = 0.5$).} Five-fold patient-grouped L2 logistic domain classifiers ($C = 0.5$, clipped $[1\text{st}, 99\text{th}]$ percentiles; PCA-16 fit strictly inside each CV fold) evaluated identically to Table~2b on primary equal-logit. Even in within-modality clinical-only 3-logit space (removing modality pooling: PAD-UFES-20 cal.\ $n = 156$ [147 mal., 9 ben., 0 FST IV--VI ben.] $\to$ DDI/DDI-2), exact $p_{\infty}^{\mathrm{mal}}$ exceeds 0.05 (0.0682/0.0809) and specificity collapses to 0.00\%.}
 \scriptsize
 \setlength{\tabcolsep}{1.8pt}
 \begin{tabular}{@{}l l c c c c c c c@{}}
 \toprule
 \textbf{Feature space} & \textbf{Cohort} & \textbf{Dom.\ AUC} & \textbf{Kish ESS (\%)} & \textbf{Med.\ $p_{\infty}^{\mathrm{all}}$} & \textbf{Med.\ $p_{\infty}^{\mathrm{mal}}$} & \textbf{Clmp.\ (\%)} & \textbf{Sens.\ (\%)} & \textbf{Spec.\ (\%)} \\
 \midrule
-PCA-16 + 3 mod. & Tier-A i.i.d.\ (ctrl) & 0.490 & 1,057.3 (96.2) & 0.0009 & 0.0017 & 0.8 & 96.21 & 66.67 \\
-(19 features) & MRA-MIDAS & 0.922 & 7.0 (0.6) & 0.0040 & 0.0129 & 33.4 & 97.86 & 32.45 \\
-& Tier-B Pooled & 0.891 & 52.9 (4.8) & 0.0078 & 0.0319 & 45.2 & 97.31 & 20.45 \\
-& DDI & 1.000 & 119.4 (10.9) & 0.9628 & 0.9895 & 100.0 & 100.00 & 0.00 \\
-& DDI-2 & 0.997 & 6.1 (0.6) & 0.2103 & 0.3988 & 86.7 & 98.53 & 1.39 \\
-& FST IV--VI & 0.972 & 15.8 (1.4) & 0.1903 & 0.8475 & 88.9 & 100.00 & 4.00 \\
+PCA-16 + 3 mod. & Tier-A i.i.d.\ (ctrl) & 0.490 & 1,058.3 (96.3) & 0.0009 & 0.0017 & 0.8 & 96.21 & 66.67 \\
+(19 features, & MRA-MIDAS & 0.921 & 7.4 (0.7) & 0.0043 & 0.0130 & 33.5 & 97.86 & 32.05 \\
+in-fold CV) & Tier-B Pooled & 0.890 & 53.0 (4.8) & 0.0078 & 0.0308 & 44.9 & 97.17 & 20.77 \\
+& DDI & 1.000 & 117.8 (10.7) & 0.9622 & 0.9890 & 100.0 & 100.00 & 0.00 \\
+& DDI-2 & 0.997 & 3.9 (0.4) & 0.1869 & 0.3566 & 83.7 & 100.00 & 4.33 \\
+& FST IV--VI & 0.972 & 16.7 (1.5) & 0.1817 & 0.7708 & 88.6 & 100.00 & 4.00 \\
 \midrule
 3 logits + 3 mod. & Tier-A i.i.d.\ (ctrl) & 0.478 & 1,096.4 (99.8) & 0.0009 & 0.0017 & 0.5 & 95.82 & 66.97 \\
 (6 features) & MRA-MIDAS & 0.709 & 644.4 (58.6) & 0.0011 & 0.0017 & 0.2 & 93.79 & 47.06 \\
@@ -167,6 +167,9 @@ PCA-16 + 3 mod. & Tier-A i.i.d.\ (ctrl) & 0.490 & 1,057.3 (96.2) & 0.0009 & 0.00
 & DDI & 0.975 & 22.9 (2.1) & 0.0198 & 0.0716 & 57.9 & 100.00 & 0.00 \\
 & DDI-2 & 0.984 & 12.9 (1.2) & 0.0190 & 0.0882 & 60.8 & 100.00 & 0.00 \\
 & FST IV--VI & 0.948 & 25.0 (2.3) & 0.0176 & 0.3421 & 84.1 & 100.00 & 2.86 \\
+\midrule
+3 logits, clin.\ only & DDI (vs.\ $n=156$ cal.) & 0.821 & 16.8 (10.7) & 0.0164 & 0.0682 & 54.9 & 100.00 & 0.00 \\
+(3 feat., 9 ben.) & DDI-2 (vs.\ $n=156$ cal.) & 0.890 & 10.5 (6.7) & 0.0174 & 0.0809 & 59.2 & 100.00 & 0.00 \\
 \bottomrule
 \end{tabular}
 \end{table}

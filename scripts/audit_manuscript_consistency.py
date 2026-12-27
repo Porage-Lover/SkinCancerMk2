@@ -122,6 +122,12 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("d25_bald_eq_05_spec", f"{100*oa['draft25_audits']['bald_single_archive_order_stat']['equal_logit_primary']['sweep']['0.05']['exact_Sk']['specificity']:.2f}%"),
         ("d25_ddi_fst46_unclmp_spec", f"{100*oa['draft25_audits']['fst_iv_vi_per_archive_clamping']['ddi']['specificity']:.2f}%"),
         ("d25_ddi_binom_p", f"{oa['draft25_audits']['ddi_per_archive_fn_binom_p']:.3f}"),
+        ("d26_clin_wcp_ddi_auc", f"{oa['draft25_audits']['lowdim_wcp_sensitivity']['logits3_clinical_only']['DDI']['domain_auroc']:.3f}"),
+        ("d26_clin_wcp_ddi2_auc", f"{oa['draft25_audits']['lowdim_wcp_sensitivity']['logits3_clinical_only']['DDI2']['domain_auroc']:.3f}"),
+        ("d26_clin_wcp_ddi_pinf", f"{oa['draft25_audits']['lowdim_wcp_sensitivity']['logits3_clinical_only']['DDI']['median_p_inf_mal']:.4f}"),
+        ("d26_clin_wcp_ddi2_pinf", f"{oa['draft25_audits']['lowdim_wcp_sensitivity']['logits3_clinical_only']['DDI2']['median_p_inf_mal']:.4f}"),
+        ("d26_cal_bcc", f"{oa['draft25_audits']['draft26_verifications']['cal_malignant_dx11']['bcc']}/{oa['draft25_audits']['draft26_verifications']['cal_malignant_total']:,}"),
+        ("d26_ddi2_stream_citl", f"{oa['draft25_audits']['draft26_verifications']['equal_logit_tier_b_caltest_citl']['DDI2']:.3f}".replace("-", "−")),
     ])
 
     # Extended Data Table 1 per-dataset raw accounting
@@ -303,7 +309,8 @@ def main() -> int:
             for tok in [
                 "0.8671", "-1.047", "0.1600", "79.77%", "94.22%", "17.65%", "95.99", "32.71",
                 "95.22", "19.92", "1.14", "0.0060", "0.1079", "96.64", "97.50", "89.60%", "3.58%",
-                "97.86", "0.0379", "0.0804", "0.975", "0.984", "93.79%", "0.9494", "69.23%",
+                "97.86", "0.0379", "0.0804", "0.2337", "0.975", "0.984", "0.821", "0.890",
+                "0.0682", "0.0809", "93.79%", "0.9494", "69.23%", "610/1,121", "-3.013",
                 "0.8446", "0.8436", "0.7315", "0.6224", "0.0285", "0.0220", "0.0010",
                 "0.5127", "0.5567", "0.5637", "0.0800", "0.4885", "0.4533", "0.2480",
                 "0.9382", "0.0284", "0.8636", "0.7302", "99.9993%", "10,160", "8,051",
@@ -315,7 +322,7 @@ def main() -> int:
                 pdf_missing_tokens.append("REGRESSION_FOUND_IN_PDF")
             s_reader = pypdf.PdfReader(str(suppl_pdf_path))
             s_txt = "\n".join((p.extract_text() or "") for p in s_reader.pages)
-            for stok in ["0.8436", "0.5829", "0.2480", "0.0192", "0.975", "0.984", "93.79", "99.9966%", "99.8393%", "61.81", "0.8965", "89.60", "3.58", "STARD-AI Checklist (30 Items)", "TRIPOD-LLM Checklist (19 Items)"]:
+            for stok in ["0.8436", "0.5829", "0.2480", "0.0192", "0.975", "0.984", "0.821", "0.890", "0.0682", "0.0809", "0.8027", "93.79", "99.9966%", "99.8393%", "61.81", "0.8965", "89.60", "3.58", "STARD-AI Checklist (30 Items)", "TRIPOD-LLM Checklist (19 Items)"]:
                 if stok not in s_txt:
                     pdf_missing_tokens.append(f"SUPPL:{stok}")
         except Exception as exc:

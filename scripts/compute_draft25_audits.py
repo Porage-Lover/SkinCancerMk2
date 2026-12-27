@@ -59,29 +59,42 @@ def _eval_lowdim_wcp(
         z_src = np.vstack(src_df["z_joint"].to_list()).astype(np.float64)
         z_tgt = np.vstack(tgt_df["z_joint"].to_list()).astype(np.float64)
         z_all = np.vstack([z_src, z_tgt])
-        z_sc = StandardScaler().fit_transform(z_all)
-        z_pca = PCA(n_components=16, random_state=seed).fit_transform(z_sc)
-        X_src = np.hstack([z_pca[: len(src_df)], _mod_oh(src_df)])
-        X_tgt = np.hstack([z_pca[len(src_df) :], _mod_oh(tgt_df)])
+        m_all = np.vstack([_mod_oh(src_df), _mod_oh(tgt_df)])
+        n_feat_out = 16 + m_all.shape[1]
     elif feat_mode == "logits3":
         cols = ["raw_z_dermfm", "raw_z_dermlip", "raw_z_dinov2"]
-        X_src = np.hstack([src_df[cols].to_numpy(float), _mod_oh(src_df)])
-        X_tgt = np.hstack([tgt_df[cols].to_numpy(float), _mod_oh(tgt_df)])
+        X_all = np.vstack([
+            np.hstack([src_df[cols].to_numpy(float), _mod_oh(src_df)]),
+            np.hstack([tgt_df[cols].to_numpy(float), _mod_oh(tgt_df)]),
+        ])
+        n_feat_out = int(X_all.shape[1])
+    elif feat_mode == "logits3_nomod":
+        cols = ["raw_z_dermfm", "raw_z_dermlip", "raw_z_dinov2"]
+        X_all = np.vstack([src_df[cols].to_numpy(float), tgt_df[cols].to_numpy(float)])
+        n_feat_out = int(X_all.shape[1])
     else:
         raise ValueError(feat_mode)
 
-    X_all = np.vstack([X_src, X_tgt])
+    n_all = len(src_df) + len(tgt_df)
     y_dom = np.concatenate([np.zeros(len(src_df), dtype=int), np.ones(len(tgt_df), dtype=int)])
     g_all = np.concatenate([
         ("src::" + src_df["patient_uid"].astype(str)).to_numpy(),
         ("tgt::" + tgt_df["patient_uid"].astype(str)).to_numpy(),
     ])
     skf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
-    p_dom = np.zeros(len(X_all), dtype=np.float64)
-    for tr, va in skf.split(X_all, y_dom, g_all):
-        sc = StandardScaler().fit(X_all[tr])
-        clf = LogisticRegression(C=c_reg, max_iter=1000, random_state=seed).fit(sc.transform(X_all[tr]), y_dom[tr])
-        p_dom[va] = clf.predict_proba(sc.transform(X_all[va]))[:, 1]
+    p_dom = np.zeros(n_all, dtype=np.float64)
+    for tr, va in skf.split(np.zeros(n_all), y_dom, g_all):
+        if feat_mode == "pca16":
+            sc_z = StandardScaler().fit(z_all[tr])
+            pca = PCA(n_components=16, random_state=seed).fit(sc_z.transform(z_all[tr]))
+            x_tr = np.hstack([pca.transform(sc_z.transform(z_all[tr])), m_all[tr]])
+            x_va = np.hstack([pca.transform(sc_z.transform(z_all[va])), m_all[va]])
+        else:
+            x_tr = X_all[tr]
+            x_va = X_all[va]
+        sc = StandardScaler().fit(x_tr)
+        clf = LogisticRegression(C=c_reg, max_iter=1000, random_state=seed).fit(sc.transform(x_tr), y_dom[tr])
+        p_dom[va] = clf.predict_proba(sc.transform(x_va))[:, 1]
 
     dom_auroc = float(roc_auc_score(y_dom, p_dom))
     p_dom_c = np.clip(p_dom, 1e-4, 1.0 - 1e-4)
@@ -169,7 +182,7 @@ def _eval_lowdim_wcp(
     nm = int((tgt_y == 1).sum())
     nb = int((tgt_y == 0).sum())
     return {
-        "n_features": int(X_src.shape[1]),
+        "n_features": n_feat_out,
         "domain_auroc": dom_auroc,
         "ess_source_all": ess_all,
         "ess_ratio_all": ess_ratio,
@@ -289,7 +302,7 @@ def main() -> int:
     tgt_ta_test = full_eq[(full_eq["split"] == "test") & in_scope_w & full_eq["source_dataset"].isin(tier_a_ds)].copy()
     tb_all = full_eq[full_eq["split"].isin(["cal", "test"]) & in_scope_w & full_eq["source_dataset"].isin(tier_b_ds)].copy()
 
-    lowdim_wcp: dict[str, dict[str, Any]] = {"pca16": {}, "logits3": {}}
+    lowdim_wcp: dict[str, dict[str, Any]] = {"pca16": {}, "logits3": {}, "logits3_clinical_only": {}}
     targets_w = {
         "TIER_A_TEST": tgt_ta_test,
         "MRA_MIDAS": tb_all[tb_all["source_dataset"] == "mra_midas"].copy(),
@@ -301,6 +314,20 @@ def main() -> int:
     for fmode in ("pca16", "logits3"):
         for tname, tdf in targets_w.items():
             lowdim_wcp[fmode][tname] = _eval_lowdim_wcp(src_ta, tdf, feat_mode=fmode)
+
+    # Within-modality clinical-only 3-logit WCP (PAD-UFES-20 cal n=156 -> DDI & DDI-2; removes modality-pooling confound)
+    src_clin = src_ta[src_ta["modality"].astype(str).str.upper() == "CLINICAL"].copy()
+    lowdim_wcp["logits3_clinical_only"]["source_summary"] = {
+        "n_total": int(len(src_clin)),
+        "n_mal": int((src_clin["malignancy_binary"] == 1).sum()),
+        "n_ben": int((src_clin["malignancy_binary"] == 0).sum()),
+        "fst_i_iii_mal": int(((src_clin["fst_clinician"].isin([1, 2, 3])) & (src_clin["malignancy_binary"] == 1)).sum()),
+        "fst_i_iii_ben": int(((src_clin["fst_clinician"].isin([1, 2, 3])) & (src_clin["malignancy_binary"] == 0)).sum()),
+        "fst_iv_vi_mal": int(((src_clin["fst_clinician"].isin([4, 5, 6])) & (src_clin["malignancy_binary"] == 1)).sum()),
+        "fst_iv_vi_ben": int(((src_clin["fst_clinician"].isin([4, 5, 6])) & (src_clin["malignancy_binary"] == 0)).sum()),
+    }
+    for tname in ("DDI", "DDI2"):
+        lowdim_wcp["logits3_clinical_only"][tname] = _eval_lowdim_wcp(src_clin, targets_w[tname], feat_mode="logits3_nomod")
 
     # --- 4. Harmonized Section 2.3 Safeguards (Matched 749-row T*=0.7699 + Strict Single-Archive BALD n_cal_mal=21!) ---
     t0_fm = ckpt_t0["dermfm_zero"]
@@ -405,6 +432,38 @@ def main() -> int:
 
     ddi_binom_p = float(1.0 - binom.cdf(7, 86, 0.05))
 
+    # --- 6. Draft 26 Exact Verifications (Cal histology, Equal-Logit CITLs on 2,261 streams, DermFM AK=1 Tier-B) ---
+    cal_mal_df = cal_in[cal_in["malignancy_binary"] == 1]
+    cal_dx = cal_mal_df["dx_11class"].fillna("UNMAPPED").astype(str).value_counts().to_dict()
+    te_mal_df = test_in[test_in["malignancy_binary"] == 1]
+    te_dx = te_mal_df["dx_11class"].fillna("UNMAPPED").astype(str).value_counts().to_dict()
+
+    eq_stream_citl = {}
+    for sname, sdf in [
+        ("MRA_MIDAS", tb_all[tb_all["source_dataset"] == "mra_midas"]),
+        ("DDI", tb_all[tb_all["source_dataset"] == "ddi"]),
+        ("DDI2", tb_all[tb_all["source_dataset"] == "ddi2"]),
+        ("TIER_B_POOLED", tb_all),
+        ("FST_IV_VI", tb_all[tb_all["fst_clinician"].isin([4, 5, 6])]),
+    ]:
+        eq_stream_citl[sname] = float(_cal_metrics(sdf["malignancy_binary"].to_numpy(int), sdf["p_mal"].to_numpy(float))["citl"])
+
+    # DermFM-Zero AK=1 Tier-B External (n=1,139) AUROC for Suppl Table 2c
+    tb_te_fm = p_fm[(p_fm["split"] == "test") & (p_fm["biopsy_proven"] == True) & (p_fm["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL") & p_fm["source_dataset"].isin(tier_b_ds)].copy()  # noqa: E712
+    tb_te_fm["p_m749"] = expit((logit(np.clip(tb_te_fm["p_mal"].to_numpy(float), eps, 1 - eps)) * t0_fm) / t749_fm)
+    y_tb_ak1 = ((tb_te_fm["malignancy_binary"] == 1) | (tb_te_fm["dx_11class"].astype(str) == "akiec")).astype(int).to_numpy()
+    dermfm_tb_ak1_auroc = float(roc_auc_score(y_tb_ak1, tb_te_fm["p_m749"].to_numpy(float)))
+
+    draft26_ver = {
+        "cal_malignant_total": int(len(cal_mal_df)),
+        "cal_malignant_dx11": {k: int(v) for k, v in cal_dx.items()},
+        "test_malignant_total": int(len(te_mal_df)),
+        "test_malignant_dx11": {k: int(v) for k, v in te_dx.items()},
+        "equal_logit_tier_b_caltest_citl": eq_stream_citl,
+        "dermfm_tier_b_ak1_auroc": dermfm_tb_ak1_auroc,
+        "acral_eq_vs_dermfm_boot_holm_p": float(oa["equal_logit_vs_dermfm_cluster_boot_holm_p"]["ACRAL_GLABROUS"]),
+    }
+
     oa["draft25_audits"] = {
         "dualview_paired139_boot_and_nested48": dualview_boot_audit,
         "vlm500_oof_temp_and_platt_cal": vlm_oof_cal,
@@ -413,22 +472,15 @@ def main() -> int:
         "bald_single_archive_order_stat": bald_single_archive,
         "fst_iv_vi_per_archive_clamping": fst46_by_archive,
         "ddi_per_archive_fn_binom_p": ddi_binom_p,
+        "draft26_verifications": draft26_ver,
     }
     stats["option_a_v2_stats"] = oa
     STATS_PATH.write_text(json.dumps(stats, indent=2), encoding="utf-8")
 
-    print("=== 1. DUAL-VIEW PAIRED-139 BOOT & NESTED-48 ===")
-    print(json.dumps(dualview_boot_audit, indent=2))
-    print("=== 2. VLM-500 5-FOLD OOF TEMP/PLATT CAL ===")
-    print(json.dumps(vlm_oof_cal, indent=2))
-    print("=== 3. LOW-DIM WCP SENSITIVITY (PCA-16 vs 3-LOGIT) ===")
+    print("=== 3. LOW-DIM WCP SENSITIVITY (IN-FOLD PCA-16, 3-LOGIT, CLINICAL-ONLY 3-LOGIT) ===")
     print(json.dumps(lowdim_wcp, indent=2))
-    print("=== 4. MATCHED 749-ROW MISSING METADATA & SINGLE-ARCHIVE BALD ===")
-    print("missing_metadata_m749:", json.dumps(mm_m749, indent=2))
-    print("bald_single_archive:", json.dumps(bald_single_archive, indent=2))
-    print("=== 5. FST IV-VI PER-ARCHIVE CLAMPING & DDI BINOMIAL P ===")
-    print(json.dumps(fst46_by_archive, indent=2))
-    print("DDI P(FN >= 8 | 86, 0.05) =", ddi_binom_p)
+    print("=== 6. DRAFT 26 VERIFICATIONS ===")
+    print(json.dumps(draft26_ver, indent=2))
     return 0
 
 
