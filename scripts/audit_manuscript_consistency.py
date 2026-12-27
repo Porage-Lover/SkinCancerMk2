@@ -318,10 +318,12 @@ def main() -> int:
             ]:
                 if tok not in pdf_txt_norm:
                     pdf_missing_tokens.append(tok)
-            if "Table 4: Extended Data Table 1" in pdf_txt_norm or "safety-guaranteed" in pdf_txt_norm.lower() or "non-Mondrian" in pdf_txt_norm or "0.1039" in pdf_txt_norm:
+            if "Table 4: Extended Data Table 1" in pdf_txt_norm or "safety-guaranteed" in pdf_txt_norm.lower() or "non-Mondrian" in pdf_txt_norm or "0.1039" in pdf_txt_norm or "omitting bare uppercase" in pdf_txt_norm:
                 pdf_missing_tokens.append("REGRESSION_FOUND_IN_PDF")
             s_reader = pypdf.PdfReader(str(suppl_pdf_path))
             s_txt = "\n".join((p.extract_text() or "") for p in s_reader.pages)
+            if "omitting bare uppercase" in s_txt:
+                pdf_missing_tokens.append("SUPPL:REGRESSION_BARE_UPPERCASE")
             for stok in ["0.8436", "0.5829", "0.2480", "0.0192", "0.975", "0.984", "0.821", "0.890", "0.0682", "0.0809", "0.8027", "93.79", "99.9966%", "99.8393%", "61.81", "0.8965", "89.60", "3.58", "STARD-AI Checklist (30 Items)", "TRIPOD-LLM Checklist (19 Items)"]:
                 if stok not in s_txt:
                     pdf_missing_tokens.append(f"SUPPL:{stok}")

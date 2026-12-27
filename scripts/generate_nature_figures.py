@@ -218,7 +218,7 @@ def generate_fig1_study_design() -> None:
     _box(
         ax, 0.542, 0.610, 0.196, 0.280,
         "Mondrian Conformal Safety",
-        "Per-archive 50% site-cal. $S_{(k)}$\n" + r"$\alpha_{\mathrm{fn}}=0.05\ |\ \alpha_{\mathrm{fp}}=0.15$" + "\nStrata: modality × anatomy × FST\nPooled 7-archive mel. floor\n" + r"$\max(q_1, q_{1,\mathrm{mel}})$ ($n=184$ mel.)",
+        "Per-archive local cal. $S_{(k)}$\n" + r"$\alpha_{\mathrm{fn}}=0.05\ |\ \alpha_{\mathrm{fp}}=0.15$" + "\nStrata: modality × anatomy × FST\nPooled 7-archive mel. floor\n" + r"$\max(q_1, q_{1,\mathrm{mel}})$ ($n=184$ mel.)",
         fc=OI["safe_tint"], ec=OI["green"], title_color="#005F45", lw=1.05, title_size=5.6, body_size=5.0,
     )
     _box(
@@ -681,11 +681,11 @@ def generate_fig3_shift_stress_test(stats: dict) -> None:
         ("full_dr_bank_a001", "Guarded DR+Bank (0.01)", OI["blue"], "D"),
     ]
     cohort_offsets = [
-        ("TIER_B_POOLED", "Pooled", "-", "#555555", (27.8, 96.4), (0.0, 0.0)),
-        ("DDI", "DDI", "--", "#C86D51", (2.8, 91.5), (0.35, -0.35)),
-        ("DDI2", "DDI-2", ":", "#3A7CA5", (15.5, 99.3), (-0.35, 0.35)),
+        ("TIER_B_POOLED", "Pooled", "-", "#555555", (27.8, 96.4), (0.35, -0.18), (-0.35, 0.18)),
+        ("DDI", "DDI", "--", "#C86D51", (2.8, 91.5), (0.35, -0.35), (0.0, 0.0)),
+        ("DDI2", "DDI-2", ":", "#3A7CA5", (15.5, 99.3), (-0.35, 0.35), (0.0, 0.0)),
     ]
-    for ck, clbl, ls, c_line, lbl_xy, (dx_f, dy_f) in cohort_offsets:
+    for ck, clbl, ls, c_line, lbl_xy, (dx_f, dy_f), (dx_u, dy_u) in cohort_offsets:
         xs_c = [100.0 * ab10[ck][vk]["effective_specificity_mean"] for vk, _, _, _ in variants]
         ys_c = [100.0 * ab10[ck][vk]["sensitivity_mean"] for vk, _, _, _ in variants]
         ax_c.plot(xs_c, ys_c, color=c_line, ls=ls, lw=0.85, alpha=0.7, zorder=1)
@@ -702,8 +702,12 @@ def generate_fig3_shift_stress_test(stats: dict) -> None:
         for v_i, ((vk, _, col, mk), xv, yv) in enumerate(zip(variants, xs_c, ys_c)):
             ffrac = ab10[ck][vk]["q1_freeze_frac_mean"]
             sz = 18.0 + 92.0 * ffrac
-            x_plot = xv + (dx_f if v_i == len(variants) - 1 else 0.0)
-            y_plot = yv + (dy_f if v_i == len(variants) - 1 else 0.0)
+            if v_i == len(variants) - 1:
+                x_plot, y_plot = xv + dx_f, yv + dy_f
+            elif v_i == len(variants) - 2:
+                x_plot, y_plot = xv + dx_u, yv + dy_u
+            else:
+                x_plot, y_plot = xv, yv
             ax_c.scatter([x_plot], [y_plot], s=sz, color=col, marker=mk, edgecolor="#222222", lw=0.45, zorder=4)
     ax_c.axhline(95.0, color="#666666", lw=0.7, ls=":")
     ax_c.set_xlabel("Effective specificity after audit workload (%)", fontsize=5.8)
@@ -762,16 +766,17 @@ def generate_fig3_shift_stress_test(stats: dict) -> None:
     b_ex = ax_d2.bar(x_al + 0.37, sp_ex, width=0.44, color=OI["green"], edgecolor="#222222", lw=0.4, label=r"Exact $S_{(k)}$")
     for i_a, (r_sh, v_sh, r_ex, v_ex) in enumerate(zip(b_sh, sp_sh, b_ex, sp_ex)):
         if abs(v_sh - v_ex) < 0.05:
-            cx = 0.5 * (r_sh.get_x() + r_sh.get_width() / 2 + r_ex.get_x() + r_ex.get_width() / 2)
+            cx = 0.5 * (r_sh.get_x() + r_sh.get_width() / 2 + r_ex.get_x() + r_ex.get_width() / 2) + 0.06
             ax_d2.text(cx, v_ex + 2.2, f"{v_ex:.1f} (both)", ha="center", va="bottom", fontsize=4.8, fontweight="bold")
         else:
             ax_d2.text(r_sh.get_x() + r_sh.get_width() / 2 - 0.05, v_sh + 2.0, f"{v_sh:.1f}", ha="center", va="bottom", fontsize=5.0)
-            ax_d2.text(r_ex.get_x() + r_ex.get_width() / 2 + 0.05, v_ex + 2.0, f"{v_ex:.1f}", ha="center", va="bottom", fontsize=5.0, fontweight="bold")
+            ex_dx = -0.14 if i_a == 1 else 0.05
+            ax_d2.text(r_ex.get_x() + r_ex.get_width() / 2 + ex_dx, v_ex + 2.0, f"{v_ex:.1f}", ha="center", va="bottom", fontsize=5.0, fontweight="bold")
     ax_d2.set_xticks(x_al, [r"$\alpha_{\mathrm{fn}}$=" + a for a in alphas], fontsize=5.0)
-    ax_d2.set_xlim(-0.98, 5.08)
+    ax_d2.set_xlim(-0.98, 5.18)
     ax_d2.set_ylabel("BALD specificity (%)", fontsize=5.8)
     ax_d2.set_ylim(0, 102)
-    ax_d2.text(0.5, 0.97, "BALD only (n=21)", transform=ax_d2.transAxes, ha="center", va="top", fontsize=5.0, color=OI["gray"], style="italic")
+    ax_d2.text(0.5, 0.97, r"BALD ($n_{\mathrm{cal,mal}}=21$)", transform=ax_d2.transAxes, ha="center", va="top", fontsize=5.0, color=OI["gray"], style="italic")
     ax_d2.grid(axis="y", color="#EAEAEA", lw=0.5)
     ax_d2.legend(frameon=False, ncol=1, loc="lower center", bbox_to_anchor=(0.5, 1.01), fontsize=5.0, handlelength=0.85)
     ax_d2.spines["top"].set_visible(False)

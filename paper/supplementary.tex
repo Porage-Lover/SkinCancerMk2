@@ -25,14 +25,14 @@
 \centering
 \renewcommand{\tablename}{Supplementary Table}
 \setcounter{table}{0}
-\caption{\textbf{Complete five-model by six-cohort discrimination, calibration (including Brier score) and strict per-archive 50\% site-calibrated Mondrian conformal metrics ($N = 2,238$ held-out test lesions).} All encoders and ensembles underwent uniform post-hoc scalar temperature scaling from true unscaled raw logits on the exact same 749 biopsy-proven internal validation lesions (equal-logit primary $T^{*} = 0.7413$; standalone DermFM-Zero $0.7699$, DermLIP-PanDerm $0.9123$, DINOv2 $0.7836$). Conformal thresholds were fit independently per archive via exact Vovk quantiles $S_{(k)}$ with exact finite-sample clamping ($k > n_{g,y} \Rightarrow q_{g,y} = 1.0$) and zero cross-clinic pooling.}
+\caption{\textbf{Complete five-model by six-cohort discrimination, calibration (including Brier score) and strict per-archive local site-calibrated Mondrian conformal metrics ($N = 2,238$ held-out test lesions).} All encoders and ensembles underwent uniform post-hoc scalar temperature scaling from true unscaled raw logits on the exact same 749 biopsy-proven internal validation lesions (equal-logit primary $T^{*} = 0.7413$; standalone DermFM-Zero $0.7699$, DermLIP-PanDerm $0.9123$, DINOv2 $0.7836$). Conformal thresholds were fit independently per archive (50\% of each external Tier-B archive; 50\% of held-out evaluation [15\% of total] per Tier-A archive) via exact Vovk quantiles $S_{(k)}$ with exact finite-sample clamping ($k > n_{g,y} \Rightarrow q_{g,y} = 1.0$) and zero cross-clinic pooling.}
 \scriptsize
 \renewcommand{\arraystretch}{0.82}
-\setlength{\tabcolsep}{1.4pt}
-\begin{tabular}{@{}l l c c c c c c c c c c@{}}
+\setlength{\tabcolsep}{1.35pt}
+\begin{tabular}{@{}l l c c c c c c c@{\hspace{5pt}} c c c@{}}
 \toprule
-& & \multicolumn{7}{c}{\textbf{Zero-shot discrim.\ \& cal.\ (749-row val)}} & \multicolumn{3}{c}{\textbf{Per-archive site-cal.}} \\
-\cmidrule(lr){3-9} \cmidrule(l){10-12}
+& & \multicolumn{7}{c@{\hspace{5pt}}}{\textbf{Zero-shot discrim.\ \& cal.\ (749-row val)}} & \multicolumn{3}{c}{\textbf{Per-archive site-cal.}} \\
+\cmidrule(lr{6pt}){3-9} \cmidrule(l){10-12}
 \textbf{Cohort} & \textbf{Model} & \textbf{AUROC (95\% CI)} & \textbf{AUPRC} & \textbf{Slp.} & \textbf{CITL} & \textbf{O:E} & \textbf{Brier} & \textbf{ECE} & \textbf{Sens.(FN)} & \textbf{Spec.(TN)} & \textbf{Abst.} \\
 \midrule
 Overall & DermFM-Zero & 0.8482 (0.8295--0.8650) & 0.7768 & 0.615 & $-1.168$ & 0.840 & 0.1657 & 0.1149 & 96.79 (36) & 27.87 (311) & 37.44 \\
@@ -77,7 +77,7 @@ Acral & DermFM-Zero & 0.8932 (0.7707--0.9854) & 0.8777 & 1.271 & $+0.301$ & 1.09
 \begin{table}[!htbp]
 \centering
 \renewcommand{\tablename}{Supplementary Table}
-\caption{\textbf{Per-archive held-out test discrimination and strict per-archive site-calibrated conformal performance, melanoma-floor isolation sensitivity, AK-harmonization sensitivity and 746-row overlap-free internal validation check.} Panel \textbf{a} disaggregates primary equal-logit averaging across all seven test archives alongside DermFM-Zero AUROC. Panel \textbf{b} contrasts three melanoma-floor isolation scopes on primary equal-logit: pooled 7-archive ($n = 184$ cal.\ mel.), leak-free Tier-A-only ($n = 127$ cal.\ mel., 0 external mel.), and strict per-archive local melanoma floors (where PAD-UFES-20 [$n = 5$], DDI [$n = 7$] and DDI-2 [$n = 3$] clamp to $q_{1,\mathrm{mel}} = 1.0$). Panels \textbf{c--d} report AK-harmonization and 746-row validation overlap checks.}
+\caption{\textbf{Per-archive held-out test discrimination and strict per-archive local site-calibrated conformal performance (50\% of Tier-B archives; 50\% of Tier-A held-out evaluation [15\% of total]), melanoma-floor isolation sensitivity, AK-harmonization sensitivity and 746-row overlap-free internal validation check.} Panel \textbf{a} disaggregates primary equal-logit averaging across all seven test archives alongside DermFM-Zero AUROC. Panel \textbf{b} contrasts three melanoma-floor isolation scopes on primary equal-logit: pooled 7-archive ($n = 184$ cal.\ mel.), leak-free Tier-A-only ($n = 127$ cal.\ mel., 0 external mel.), and strict per-archive local melanoma floors (where PAD-UFES-20 [$n = 5$], DDI [$n = 7$] and DDI-2 [$n = 3$] clamp to $q_{1,\mathrm{mel}} = 1.0$). Panels \textbf{c--d} report AK-harmonization and 746-row validation overlap checks.}
 \scriptsize
 \setlength{\tabcolsep}{1.6pt}
 \begin{tabular}{@{}l c c c c c c c@{}}
@@ -132,7 +132,7 @@ Excl.\ 3 overlap rows ($n = 746$) & 0.7427 & \multicolumn{2}{c}{0.9554} & \multi
 \textbf{Protocol / Audit Component} & \textbf{Exact Executed Specification and Verified Results} \\
 \midrule
 Open-weights VLMs ($N = 500$) & Qwen/Qwen2.5-VL-3B-Instruct, 7B-Instruct, 32B-Instruct; google/medgemma-4b-it, google/medgemma-27b-it. Strict native 16-bit bfloat16 (0 quantization); CUDA bfloat16 (A100/L4) except single-view MedGemma-4B on Apple Silicon MPS bfloat16. Max image side 768\,px. \\
-Open-VLM log-odds prompt & Verbatim: ``You are a board-certified dermatologist. Patient age=\{age\}, sex=\{sex\}, anatomical\_site=\{site\}, modality=\{modality\}. Is biopsy or urgent specialist malignancy evaluation recommended for this lesion? Answer with strictly one word: Yes or No.'' Qwen-3B and Qwen-7B summed all 6 disjoint Yes/No token variants; Qwen-32B, MedGemma-4B and MedGemma-27B were exported by an earlier inference script pass omitting bare uppercase YES/NO before unifying all 6 variants, audited via exact residual softmax mass bounds below. \\
+Open-VLM log-odds prompt & Verbatim: ``You are a board-certified dermatologist. Patient age=\{age\}, sex=\{sex\}, anatomical\_site=\{site\}, modality=\{modality\}. Is biopsy or urgent specialist malignancy evaluation recommended for this lesion? Answer with strictly one word: Yes or No.'' Qwen-3B and Qwen-7B summed all 6 disjoint Yes/No token variants; Qwen-32B, MedGemma-4B and MedGemma-27B were exported by an earlier inference script pass omitting leading-space uppercase \textvisiblespace YES/\textvisiblespace NO before unifying all 6 variants, audited via exact residual softmax mass bounds below. \\
 Open-VLM verbalized JSON & Greedy decoding (max\_new\_tokens = 160, closing-brace stop): JSON with biopsy\_recommended (bool), confidence\_pct (0--100), top\_diagnosis, rationale. \\
 Cloud Gemini 3.5 comparators & API endpoint generativelanguage.googleapis.com/\allowbreak v1beta/models/\{model\}:generateContent invoked offline on Nested-120 (December 2026); model identifiers gemini-3.5-flash and gemini-3.5-flash-lite. Settings: temperature = 0.0, responseMimeType = application/json, structured JSON schema, thinkingConfig.thinkingBudget = 512 (Flash), JPEG up to 1,024\,px; both dermoscopic and clinical images supplied on paired encounters ($n = 48$). \\
 Gemini 3.5 verbatim prompt & System: ``You are a board-certified dermatologist evaluating skin lesion imagery. Return JSON with fields: top\_diagnosis (str), confidence\_pct (0-100), biopsy\_recommended (bool), and rationale (concise clinical explanation).'' User: ``Patient age=\{age\}, sex=\{sex\}, anatomical\_site=\{site\}, modality=\{modality\}. Provide top\_diagnosis, confidence\_pct (0-100), biopsy\_recommended (bool), and rationale.'' \\
@@ -157,7 +157,7 @@ Open-VLM raw vs.\ 5-fold OOF temp./Platt calibration \& 5-vs-6 token adversarial
 PCA-16 + 3 mod. & Tier-A i.i.d.\ (ctrl) & 0.490 & 1,058.3 (96.3) & 0.0009 & 0.0017 & 0.8 & 96.21 & 66.67 \\
 (19 features, & MRA-MIDAS & 0.921 & 7.4 (0.7) & 0.0043 & 0.0130 & 33.5 & 97.86 & 32.05 \\
 in-fold CV) & Tier-B Pooled & 0.890 & 53.0 (4.8) & 0.0078 & 0.0308 & 44.9 & 97.17 & 20.77 \\
-& DDI & 1.000 & 117.8 (10.7) & 0.9622 & 0.9890 & 100.0 & 100.00 & 0.00 \\
+& DDI$^{a}$ & 1.000 & 117.8 (10.7) & 0.9622 & 0.9890 & 100.0 & 100.00 & 0.00 \\
 & DDI-2 & 0.997 & 3.9 (0.4) & 0.1869 & 0.3566 & 83.7 & 100.00 & 4.33 \\
 & FST IV--VI & 0.972 & 16.7 (1.5) & 0.1817 & 0.7708 & 88.6 & 100.00 & 4.00 \\
 \midrule
@@ -171,6 +171,7 @@ in-fold CV) & Tier-B Pooled & 0.890 & 53.0 (4.8) & 0.0078 & 0.0308 & 44.9 & 97.1
 3 logits, clin.\ only & DDI (vs.\ $n=156$ cal.) & 0.821 & 16.8 (10.7) & 0.0164 & 0.0682 & 54.9 & 100.00 & 0.00 \\
 (3 feat., 9 ben.) & DDI-2 (vs.\ $n=156$ cal.) & 0.890 & 10.5 (6.7) & 0.0174 & 0.0809 & 59.2 & 100.00 & 0.00 \\
 \bottomrule
+\multicolumn{9}{@{}p{0.94\textwidth}}{\scriptsize $^{a}$Under complete separation (Dom.\ AUC $= 1.000$), [1st, 99th] percentile clipping on the pooled source-plus-target weight vector maps near-zero source weights onto an identical 1st-percentile floor, artificially inflating Kish ESS ($117.8$); Tibshirani's $p_{\infty}$ ($0.9622 / 0.9890$) remains immune to this floor effect and therefore outperforms Kish ESS as a deployment-refusal diagnostic.}
 \end{tabular}
 \end{table}
 
