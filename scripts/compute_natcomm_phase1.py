@@ -1,0 +1,949 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import torch
+from scipy.optimize import minimize_scalar
+from scipy.special import expit, softmax
+from scipy.stats import beta as beta_dist
+from sklearn.metrics import roc_auc_score
+
+from backend.core.schemas import (
+    AnatomicalDomain,
+    DX11Class,
+    MALIGNANT_11_CLASSES,
+    Modality,
+    build_conformal_stratum_key,
+)
+from backend.models.dual_stream import DX11_ORDER, MALIGNANT_11_INDICES
+from backend.services.conformal_referral import MondrianConformalCalibrator
+from backend.services.shift_conformal import weighted_conformal_quantile
+from scripts.compute_v2_option_a_stats import (
+    _cal_metrics,
+    _cluster_boot_ci,
+    _cluster_boot_p,
+    _delong_two_sample_p,
+    _fst_list,
+    _holm_adjust,
+    _vovk_q,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+PROCESSED = ROOT / "data" / "processed"
+WEIGHTS = ROOT / "data" / "weights"
+OUT_JSON = PROCESSED / "natcomm_phase1_stats.json"
+OUT_PARQUET = PROCESSED / "predictions_head11_all.parquet"
+
+MEL_IDX = DX11_ORDER.index(DX11Class.MEL)
+AKIEC_IDX = DX11_ORDER.index(DX11Class.AKIEC)
+MAL_AK1_IDXS = list(MALIGNANT_11_INDICES)  # bcc, sccka, mel, akiec, mal_oth
+MAL_AK0_IDXS = [i for i in MAL_AK1_IDXS if i != AKIEC_IDX]  # bcc, sccka, mel, mal_oth
+K_AK1_IDXS = [i for i in MAL_AK1_IDXS if i != MEL_IDX]
+K_AK0_IDXS = [i for i in MAL_AK0_IDXS if i != MEL_IDX]
+
+TIER_A_DS = ("milk10k", "bald", "derm7pt", "pad_ufes_20")
+TIER_B_DS = ("mra_midas", "ddi", "ddi2")
+ALL_DS = TIER_A_DS + TIER_B_DS
+
+
+def _extract_head11_all() -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Extract frozen head_11class & head_mal logits across all 11,320 clean lesions (zero retraining)."""
+    base_df = pd.read_parquet(PROCESSED / "predictions_equal_logit_m749.parquet").copy()
+    uid_order = base_df["lesion_uid"].astype(str).tolist()
+    n = len(uid_order)
+
+    z11_by_bk: dict[str, np.ndarray] = {}
+    zmal_by_bk: dict[str, np.ndarray] = {}
+    repro_max_err: dict[str, float] = {}
+
+    for bk in ("dermfm_zero", "dermlip_panderm", "dinov2_vitb14"):
+        pdf = pd.read_parquet(PROCESSED / f"predictions_{bk}.parquet").set_index("lesion_uid").loc[uid_order]
+        z_joint = np.vstack(pdf["z_joint"].to_list()).astype(np.float32)
+        ckpt = torch.load(WEIGHTS / f"v2_{bk}.pt", map_location="cpu", weights_only=False)
+        sd = ckpt["fusion_state_dict"]
+        w11 = sd["head_11class.weight"].float().numpy()
+        b11 = sd["head_11class.bias"].float().numpy()
+        wm = sd["head_mal.weight"].float().numpy()
+        bm = sd["head_mal.bias"].float().numpy()
+        t0 = float(ckpt["temperature"])
+
+        logits_11 = z_joint @ w11.T + b11[None, :]
+        logits_mal = z_joint @ wm.T + bm[None, :]
+        p_check = softmax(logits_mal / t0, axis=-1)[:, 1]
+        repro_max_err[bk] = float(np.max(np.abs(p_check - pdf["p_mal"].to_numpy(float))))
+
+        z11_by_bk[bk] = logits_11.astype(np.float64)
+        zmal_by_bk[bk] = (logits_mal[:, 1] - logits_mal[:, 0]).astype(np.float64)
+
+    z11_eq = (z11_by_bk["dermfm_zero"] + z11_by_bk["dermlip_panderm"] + z11_by_bk["dinov2_vitb14"]) / 3.0
+    zmal_eq = (zmal_by_bk["dermfm_zero"] + zmal_by_bk["dermlip_panderm"] + zmal_by_bk["dinov2_vitb14"]) / 3.0
+
+    # Overlap-free biopsy-proven internal validation mask (746 overlap-free + 749 full check)
+    stats_prev = json.loads((PROCESSED / "paper_stats_verified.json").read_text(encoding="utf-8"))
+    overlap_stems = set(stats_prev["dataset_accounting"].get("overlap_stems_sample", []))
+    # Load full 401 overlap stems directly from master_index or overlap file
+    ov_path = ROOT / "data" / "raw" / "dermfm_zero_overlap_401.txt"
+    if ov_path.exists():
+        overlap_stems = {ln.strip() for ln in ov_path.read_text().splitlines() if ln.strip()}
+    else:
+        # Derive from master_index_clean_eval vs raw or check known 3 val overlap rows
+        mi_raw = pd.read_parquet(PROCESSED / "master_index.parquet")
+        mi_clean = pd.read_parquet(PROCESSED / "master_index_clean_eval.parquet")
+        overlap_stems = set()
+        if "is_pretraining_overlap" in mi_raw.columns:
+            overlap_stems = set(mi_raw.loc[mi_raw["is_pretraining_overlap"] == True, "lesion_uid"].astype(str))  # noqa: E712
+
+    val_mask_749 = (
+        (base_df["split"] == "val")
+        & (base_df["biopsy_proven"] == True)  # noqa: E712
+        & (base_df["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")
+    )
+    if "is_pretraining_overlap" in base_df.columns:
+        val_mask_746 = val_mask_749 & (~base_df["is_pretraining_overlap"].fillna(False).astype(bool))
+    else:
+        val_mask_746 = val_mask_749 & (~base_df["lesion_uid"].astype(str).isin(overlap_stems))
+
+    dx_to_idx = {c.value: i for i, c in enumerate(DX11_ORDER)}
+    y11_all = base_df["dx_11class"].map(dx_to_idx).fillna(-1).astype(int).to_numpy()
+    val_11_mask = val_mask_746.to_numpy() & (y11_all >= 0)
+    val_11_mask_749 = val_mask_749.to_numpy() & (y11_all >= 0)
+
+    def _fit_t11(logits: np.ndarray, mask: np.ndarray) -> float:
+        L = logits[mask]
+        Y = y11_all[mask]
+
+        def _nll(T: float) -> float:
+            p = softmax(L / T, axis=-1)
+            return float(-np.mean(np.log(np.clip(p[np.arange(len(Y)), Y], 1e-12, 1.0))))
+
+        return float(minimize_scalar(_nll, bounds=(0.1, 5.0), method="bounded").x)
+
+    t11_746 = _fit_t11(z11_eq, val_11_mask)
+    t11_749 = _fit_t11(z11_eq, val_11_mask_749)
+    t11_by_bk = {bk: _fit_t11(z11_by_bk[bk], val_11_mask) for bk in z11_by_bk}
+
+    p11_eq = softmax(z11_eq / t11_746, axis=-1)
+    p_mel = p11_eq[:, MEL_IDX]
+    p_k_ak1 = p11_eq[:, K_AK1_IDXS].sum(axis=-1)
+    p_k_ak0 = p11_eq[:, K_AK0_IDXS].sum(axis=-1)
+    p_b_ak1 = np.clip(1.0 - p_mel - p_k_ak1, 1e-12, 1.0)
+    p_b_ak0 = np.clip(1.0 - p_mel - p_k_ak0, 1e-12, 1.0)
+
+    out_df = base_df.copy()
+    out_df["l_mel_eq"] = z11_eq[:, MEL_IDX]
+    out_df["p_mel_eq"] = p_mel
+    out_df["p_mal11_ak1"] = p_mel + p_k_ak1
+    out_df["p_mal11_ak0"] = p_mel + p_k_ak0
+    for rho in (1, 3, 5, 10, 20):
+        out_df[f"r_rho{rho}_ak1"] = (rho * p_mel + p_k_ak1) / (rho * p_mel + p_k_ak1 + p_b_ak1)
+        out_df[f"r_rho{rho}_ak0"] = (rho * p_mel + p_k_ak0) / (rho * p_mel + p_k_ak0 + p_b_ak0)
+
+    # Also save per-backbone summed head_11class probabilities for comparison
+    for bk in ("dermfm_zero", "dermlip_panderm", "dinov2_vitb14"):
+        p11_b = softmax(z11_by_bk[bk] / t11_by_bk[bk], axis=-1)
+        out_df[f"p_mal11_{bk}"] = p11_b[:, MAL_AK1_IDXS].sum(axis=-1)
+        out_df[f"l_mel_{bk}"] = z11_by_bk[bk][:, MEL_IDX]
+        out_df[f"p_mal_bin_{bk}"] = expit(zmal_by_bk[bk] / float(stats_prev["option_a_v2_stats"]["matched_749_val_temperature"][bk]["t_matched_749"]))
+
+    # Harmonized endpoint labels
+    is_ak = out_df["dx_11class"].astype(str) == "akiec"
+    out_df["y_native"] = out_df["malignancy_binary"].astype(int)
+    out_df["y_ak1"] = ((out_df["malignancy_binary"] == 1) | is_ak).astype(int)
+    out_df["y_ak0"] = ((out_df["malignancy_binary"] == 1) & (~is_ak)).astype(int)
+
+    out_df.to_parquet(OUT_PARQUET, index=False)
+    meta = {
+        "repro_max_abs_err_p_mal": repro_max_err,
+        "n_val_11class_746": int(val_11_mask.sum()),
+        "n_val_11class_749": int(val_11_mask_749.sum()),
+        "t11_eq_746": t11_746,
+        "t11_eq_749": t11_749,
+        "t11_by_backbone_746": t11_by_bk,
+    }
+    return out_df, meta
+
+
+def _audit_subspace_collapse(df: pd.DataFrame) -> dict[str, Any]:
+    """Audit Binary-Head Subspace Collapse: Mel-vs-Benign + within-archive & harmonized AK endpoints."""
+    in_scope = (df["biopsy_proven"] == True) & (df["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")  # noqa: E712
+    te = df[(df["split"] == "test") & in_scope].copy()
+
+    # 1. Melanoma vs Benign (native benign: y_native == 0 vs dx_11class == 'mel')
+    mvb = te[(te["dx_11class"].astype(str) == "mel") | (te["y_native"] == 0)].copy()
+    mvb["y_mel"] = (mvb["dx_11class"].astype(str) == "mel").astype(int)
+
+    cohorts_mvb = {
+        "OVERALL": mvb,
+        "TIER_A_INTERNAL": mvb[mvb["source_dataset"].isin(TIER_A_DS)],
+        "TIER_B_EXTERNAL": mvb[mvb["source_dataset"].isin(TIER_B_DS)],
+        "CLINICAL_ONLY": mvb[mvb["modality"].astype(str).str.upper() == "CLINICAL"],
+        "FST_I_III": mvb[mvb["fst_clinician"].isin([1, 2, 3])],
+        "FST_IV_VI": mvb[mvb["fst_clinician"].isin([4, 5, 6])],
+        "ACRAL_GLABROUS": mvb[mvb["anatomical_domain"].astype(str) == "ACRAL_GLABROUS"],
+    }
+    mvb_out: dict[str, Any] = {}
+    dl_raw, bt_raw = {}, {}
+    for ck, sub in cohorts_mvb.items():
+        y = sub["y_mel"].to_numpy(int)
+        g = sub["patient_uid"].astype(str).to_numpy()
+        s_bin = sub["p_mal"].to_numpy(float)
+        s_lmel = sub["l_mel_eq"].to_numpy(float)
+        s_pmel = sub["p_mel_eq"].to_numpy(float)
+        a_bin = float(roc_auc_score(y, s_bin))
+        lo_b, hi_b = _cluster_boot_ci(y, s_bin, g, n_boot=1000, seed=42)
+        a_lm = float(roc_auc_score(y, s_lmel))
+        lo_m, hi_m = _cluster_boot_ci(y, s_lmel, g, n_boot=1000, seed=42)
+        a_pm = float(roc_auc_score(y, s_pmel))
+        p_dl = _delong_two_sample_p(y, s_lmel, s_bin)
+        p_bt = _cluster_boot_p(y, s_lmel, s_bin, g, n_boot=2000, seed=42)
+        dl_raw[ck] = p_dl
+        bt_raw[ck] = p_bt
+        mvb_out[ck] = {
+            "n_mel": int(y.sum()),
+            "n_ben": int((y == 0).sum()),
+            "binary_p_mal_auroc": a_bin,
+            "binary_p_mal_ci": [lo_b, hi_b],
+            "head11_l_mel_auroc": a_lm,
+            "head11_l_mel_ci": [lo_m, hi_m],
+            "head11_p_mel_auroc": a_pm,
+            "delta_auroc": float(a_lm - a_bin),
+            "delong_raw_p": p_dl,
+            "cluster_boot_raw_p": p_bt,
+        }
+    dl_holm = _holm_adjust(dl_raw)
+    bt_holm = _holm_adjust(bt_raw)
+    for ck in mvb_out:
+        mvb_out[ck]["delong_holm_p"] = dl_holm[ck]
+        mvb_out[ck]["cluster_boot_holm_p"] = bt_holm[ck]
+
+    # 2. Within-archive + Macro-average + Cohorts across Native, Harmonized AK=1, Harmonized AK=0
+    endpoints = {}
+    for ep_name, y_col, score_11, score_r3 in [
+        ("native", "y_native", "p_mal11_ak1", "r_rho3_ak1"),
+        ("harmonized_ak1", "y_ak1", "p_mal11_ak1", "r_rho3_ak1"),
+        ("harmonized_ak0_invasive", "y_ak0", "p_mal11_ak0", "r_rho3_ak0"),
+    ]:
+        ep_res: dict[str, Any] = {"by_archive": {}, "cohorts": {}}
+        arch_bin, arch_11, arch_r3 = [], [], []
+        tb_bin, tb_11, tb_r3 = [], [], []
+        for ds in ALL_DS:
+            sub = te[te["source_dataset"] == ds]
+            y = sub[y_col].to_numpy(int)
+            a_b = float(roc_auc_score(y, sub["p_mal"]))
+            a_11 = float(roc_auc_score(y, sub[score_11]))
+            a_r3 = float(roc_auc_score(y, sub[score_r3]))
+            ep_res["by_archive"][ds] = {
+                "n": int(len(sub)),
+                "n_pos": int(y.sum()),
+                "binary_p_mal": a_b,
+                "head11_sum": a_11,
+                "head11_r_rho3": a_r3,
+                "delta_sum": float(a_11 - a_b),
+                "delta_r3": float(a_r3 - a_b),
+            }
+            arch_bin.append(a_b)
+            arch_11.append(a_11)
+            arch_r3.append(a_r3)
+            if ds in TIER_B_DS:
+                tb_bin.append(a_b)
+                tb_11.append(a_11)
+                tb_r3.append(a_r3)
+        ep_res["macro_7archive"] = {
+            "binary_p_mal": float(np.mean(arch_bin)),
+            "head11_sum": float(np.mean(arch_11)),
+            "head11_r_rho3": float(np.mean(arch_r3)),
+        }
+        ep_res["macro_3tierb"] = {
+            "binary_p_mal": float(np.mean(tb_bin)),
+            "head11_sum": float(np.mean(tb_11)),
+            "head11_r_rho3": float(np.mean(tb_r3)),
+        }
+        for ck, csub in [
+            ("OVERALL", te),
+            ("TIER_A_INTERNAL", te[te["source_dataset"].isin(TIER_A_DS)]),
+            ("TIER_B_EXTERNAL", te[te["source_dataset"].isin(TIER_B_DS)]),
+            ("FST_I_III", te[te["fst_clinician"].isin([1, 2, 3])]),
+            ("FST_IV_VI", te[te["fst_clinician"].isin([4, 5, 6])]),
+            ("ACRAL_GLABROUS", te[te["anatomical_domain"].astype(str) == "ACRAL_GLABROUS"]),
+        ]:
+            y = csub[y_col].to_numpy(int)
+            g = csub["patient_uid"].astype(str).to_numpy()
+            a_b = float(roc_auc_score(y, csub["p_mal"]))
+            a_11 = float(roc_auc_score(y, csub[score_11]))
+            lo11, hi11 = _cluster_boot_ci(y, csub[score_11].to_numpy(float), g, n_boot=1000, seed=42)
+            a_r3 = float(roc_auc_score(y, csub[score_r3]))
+            lor3, hir3 = _cluster_boot_ci(y, csub[score_r3].to_numpy(float), g, n_boot=1000, seed=42)
+            p_dl = _delong_two_sample_p(y, csub[score_11].to_numpy(float), csub["p_mal"].to_numpy(float))
+            p_bt = _cluster_boot_p(y, csub[score_11].to_numpy(float), csub["p_mal"].to_numpy(float), g, n_boot=2000, seed=42)
+            ep_res["cohorts"][ck] = {
+                "n": int(len(csub)),
+                "n_pos": int(y.sum()),
+                "binary_p_mal": a_b,
+                "head11_sum": a_11,
+                "head11_sum_ci": [lo11, hi11],
+                "head11_r_rho3": a_r3,
+                "head11_r_rho3_ci": [lor3, hir3],
+                "delong_p_11_vs_bin": p_dl,
+                "boot_p_11_vs_bin": p_bt,
+            }
+        endpoints[ep_name] = ep_res
+
+    # Per-backbone improvement check (Overall native & AK=1)
+    by_bk = {}
+    for bk in ("dermfm_zero", "dermlip_panderm", "dinov2_vitb14"):
+        by_bk[bk] = {
+            "binary_native": float(roc_auc_score(te["y_native"], te[f"p_mal_bin_{bk}"])),
+            "head11_native": float(roc_auc_score(te["y_native"], te[f"p_mal11_{bk}"])),
+            "binary_ak1": float(roc_auc_score(te["y_ak1"], te[f"p_mal_bin_{bk}"])),
+            "head11_ak1": float(roc_auc_score(te["y_ak1"], te[f"p_mal11_{bk}"])),
+        }
+
+    return {
+        "melanoma_vs_benign": mvb_out,
+        "endpoints": endpoints,
+        "by_backbone_overall": by_bk,
+    }
+
+
+def _severity_crc_q1(
+    scores_mal: np.ndarray,
+    is_mel: np.ndarray,
+    alpha_sev: float,
+    w_mel: float,
+) -> float:
+    """Exact zero-split severity-weighted CRC threshold + standard Vovk FNR floor.
+
+    With normalized weights u_i = w_i / W in (0, 1] (w_mel = W >= 1, w_other = 1),
+    controls BOTH unweighted FNR <= alpha_sev (Vovk) AND severity-weighted FNR:
+        (1 + sum_i u_i * I[s_i > q]) / (1 + sum_i u_i) <= alpha_sev.
+    Reduces identically to Vovk S_(k) when w_mel = 1.0, and smoothly interpolates
+    to exact melanoma-only Vovk clamping as w_mel -> infinity.
+    """
+    n = len(scores_mal)
+    if n == 0:
+        return 1.0
+    q_vovk = _vovk_q(scores_mal, alpha_sev)
+    if w_mel <= 1.0 + 1e-12:
+        return q_vovk
+    W = float(w_mel)
+    u = np.where(is_mel, 1.0, 1.0 / W)
+    tot_u = float(u.sum())
+    if (1.0 / (1.0 + tot_u)) > alpha_sev:
+        return 1.0
+    order = np.argsort(scores_mal)
+    s_sorted = scores_mal[order]
+    u_sorted = u[order]
+    uniq_s = np.unique(s_sorted)
+    cum_u = np.cumsum(u_sorted)
+    q_crc = 1.0
+    for cand in uniq_s:
+        r_idx = int(np.searchsorted(s_sorted, cand, side="right"))
+        loss_sum = tot_u - (float(cum_u[r_idx - 1]) if r_idx > 0 else 0.0)
+        if (1.0 + loss_sum) / (1.0 + tot_u) <= alpha_sev + 1e-12:
+            q_crc = float(cand)
+            break
+    return float(max(q_vovk, q_crc))
+
+
+def _eval_per_archive_crc_and_cluster(df: pd.DataFrame) -> dict[str, Any]:
+    """Evaluate Exact Zero-Split Per-Archive Severity-Weighted CRC + Exact Patient-Cluster Conformal Calibration."""
+    in_scope = (df["biopsy_proven"] == True) & (df["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")  # noqa: E712
+    cal_all = df[(df["split"] == "cal") & in_scope].copy()
+    te_all = df[(df["split"] == "test") & in_scope].copy()
+
+    def _skeys(sub: pd.DataFrame) -> list[str]:
+        fsts = _fst_list(sub)
+        return [
+            build_conformal_stratum_key(
+                Modality(str(r["modality"])),
+                AnatomicalDomain(str(r["anatomical_domain"])),
+                fst,
+                fst_stratified_dermoscopy_enabled=True,
+            )
+            for (_, r), fst in zip(sub.iterrows(), fsts)
+        ]
+
+    cal_all["_sk"] = _skeys(cal_all)
+    te_all["_sk"] = _skeys(te_all)
+
+    def _run_per_archive(
+        score_col: str,
+        y_col: str,
+        w_mel: float = 1.0,
+        alpha_fn: float = 0.05,
+        alpha_fp: float = 0.15,
+        cluster_mode: str = "lesion",  # "lesion" | "cluster_max" | "one_per_patient"
+        seed: int = 42,
+    ) -> dict[str, Any]:
+        rng = np.random.default_rng(seed)
+        disch_all = np.zeros(len(te_all), dtype=bool)
+        abst_all = np.zeros(len(te_all), dtype=bool)
+        for ds in ALL_DS:
+            c_ds = cal_all[cal_all["source_dataset"] == ds]
+            t_idx = te_all["source_dataset"] == ds
+            t_ds = te_all[t_idx]
+            # Fit per-stratum q1, q0 strictly inside archive ds
+            q1_map: dict[str, float] = {}
+            q0_map: dict[str, float] = {}
+            for sk, grp in c_ds.groupby("_sk"):
+                m_grp = grp[grp[y_col] == 1]
+                b_grp = grp[grp[y_col] == 0]
+                if cluster_mode == "lesion":
+                    s_m = 1.0 - m_grp[score_col].to_numpy(float)
+                    is_mel = (m_grp["dx_11class"].astype(str) == "mel").to_numpy()
+                    s_b = b_grp[score_col].to_numpy(float)
+                elif cluster_mode == "cluster_max":
+                    # Deterministic patient-cluster max nonconformity (exact patient-exchangeable upper bound)
+                    if len(m_grp):
+                        tmp_m = m_grp.assign(_s=1.0 - m_grp[score_col].to_numpy(float), _mel=(m_grp["dx_11class"].astype(str) == "mel"))
+                        pm = tmp_m.groupby("patient_uid").agg(_s=("_s", "max"), _mel=("_mel", "any"))
+                        s_m = pm["_s"].to_numpy(float)
+                        is_mel = pm["_mel"].to_numpy(bool)
+                    else:
+                        s_m, is_mel = np.array([]), np.array([], dtype=bool)
+                    s_b = b_grp.groupby("patient_uid")[score_col].max().to_numpy(float) if len(b_grp) else np.array([])
+                elif cluster_mode == "one_per_patient":
+                    if len(m_grp):
+                        idx_m = [int(rng.choice(g_idx)) for g_idx in m_grp.groupby("patient_uid").indices.values()]
+                        sub_m = m_grp.iloc[idx_m]
+                        s_m = 1.0 - sub_m[score_col].to_numpy(float)
+                        is_mel = (sub_m["dx_11class"].astype(str) == "mel").to_numpy()
+                    else:
+                        s_m, is_mel = np.array([]), np.array([], dtype=bool)
+                    if len(b_grp):
+                        idx_b = [int(rng.choice(g_idx)) for g_idx in b_grp.groupby("patient_uid").indices.values()]
+                        s_b = b_grp.iloc[idx_b][score_col].to_numpy(float)
+                    else:
+                        s_b = np.array([])
+                else:
+                    raise ValueError(cluster_mode)
+
+                q1_map[str(sk)] = _severity_crc_q1(s_m, is_mel, alpha_fn, w_mel)
+                q0_map[str(sk)] = _vovk_q(s_b, alpha_fp)
+
+            p_t = t_ds[score_col].to_numpy(float)
+            sk_t = t_ds["_sk"].tolist()
+            q1_t = np.array([q1_map.get(sk, 1.0) for sk in sk_t], dtype=float)
+            q0_t = np.array([q0_map.get(sk, 1.0) for sk in sk_t], dtype=float)
+            in_m = (1.0 - p_t) <= q1_t
+            in_b = p_t <= q0_t
+            disch_all[t_idx.to_numpy()] = in_b & (~in_m)
+            abst_all[t_idx.to_numpy()] = (in_b & in_m) | ((~in_b) & (~in_m))
+
+        y_t = te_all[y_col].to_numpy(int)
+        is_mel_t = (te_all["dx_11class"].astype(str) == "mel").to_numpy()
+        is_tb = te_all["source_dataset"].isin(TIER_B_DS).to_numpy()
+        is_clin = (te_all["modality"].astype(str).str.upper() == "CLINICAL").to_numpy()
+        is_f46 = te_all["fst_clinician"].isin([4, 5, 6]).to_numpy()
+        is_acr = (te_all["anatomical_domain"].astype(str) == "ACRAL_GLABROUS").to_numpy()
+        is_no_ddi2 = (te_all["source_dataset"] != "ddi2").to_numpy()
+
+        def _m(mask: np.ndarray) -> dict[str, Any]:
+            ym = y_t[mask]
+            dm = disch_all[mask]
+            am = abst_all[mask]
+            fn = int(((ym == 1) & dm).sum())
+            tn = int(((ym == 0) & dm).sum())
+            nm = int((ym == 1).sum())
+            nb = int((ym == 0).sum())
+            return {
+                "n": int(mask.sum()),
+                "sens": float(1.0 - fn / max(1, nm)),
+                "fn": fn,
+                "spec": float(tn / max(1, nb)),
+                "tn": tn,
+                "abst": float(am.mean()),
+                "rb": float(1.0 - (fn + tn) / max(1, len(ym))),
+            }
+
+        mel_fn_all = int((is_mel_t & disch_all).sum())
+        mel_fn_tb = int((is_mel_t & is_tb & disch_all).sum())
+        mel_fn_clin = int((is_mel_t & is_clin & disch_all).sum())
+        mel_fn_f46 = int((is_mel_t & is_f46 & disch_all).sum())
+        mel_fn_acr = int((is_mel_t & is_acr & disch_all).sum())
+
+        return {
+            "overall": _m(np.ones(len(te_all), dtype=bool)),
+            "tier_a": _m(~is_tb),
+            "tier_b": _m(is_tb),
+            "fst_iv_vi": _m(is_f46),
+            "acral": _m(is_acr),
+            "excl_ddi2": _m(is_no_ddi2),
+            "melanoma": {
+                "all_sens": float(1.0 - mel_fn_all / max(1, int(is_mel_t.sum()))),
+                "all_fn": mel_fn_all,
+                "all_n": int(is_mel_t.sum()),
+                "tier_b_sens": float(1.0 - mel_fn_tb / max(1, int((is_mel_t & is_tb).sum()))),
+                "tier_b_fn": mel_fn_tb,
+                "tier_b_n": int((is_mel_t & is_tb).sum()),
+                "clinical_sens": float(1.0 - mel_fn_clin / max(1, int((is_mel_t & is_clin).sum()))),
+                "clinical_fn": mel_fn_clin,
+                "fst_iv_vi_sens": float(1.0 - mel_fn_f46 / max(1, int((is_mel_t & is_f46).sum()))),
+                "acral_sens": float(1.0 - mel_fn_acr / max(1, int((is_mel_t & is_acr).sum()))),
+            },
+        }
+
+    # 1. Severity-Weighted CRC sweep (zero-split, strictly per-archive!)
+    crc_sweep = {}
+    for label, scol, w_mel in [
+        ("binary_base", "p_mal", 1.0),
+        ("head11_rho1_w1", "r_rho1_ak1", 1.0),
+        ("head11_rho3_w5", "r_rho3_ak1", 5.0),
+        ("head11_rho5_w5", "r_rho5_ak1", 5.0),
+        ("head11_rho10_w10", "r_rho10_ak1", 10.0),
+        ("head11_rho20_w10", "r_rho20_ak1", 10.0),
+    ]:
+        crc_sweep[label] = {
+            "lesion": _run_per_archive(scol, "y_native", w_mel=w_mel, cluster_mode="lesion"),
+            "cluster_max": _run_per_archive(scol, "y_native", w_mel=w_mel, cluster_mode="cluster_max"),
+        }
+
+    # Also evaluate exact zero-split Severity-Weighted CRC on Harmonized AK=1 and Harmonized AK=0!
+    crc_harmonized = {
+        "ak1_binary_base": _run_per_archive("p_mal", "y_ak1", w_mel=1.0, cluster_mode="cluster_max"),
+        "ak1_crc_rho10_w10": _run_per_archive("r_rho10_ak1", "y_ak1", w_mel=10.0, cluster_mode="cluster_max"),
+        "ak0_binary_base": _run_per_archive("p_mal", "y_ak0", w_mel=1.0, cluster_mode="cluster_max"),
+        "ak0_crc_rho10_w10": _run_per_archive("r_rho10_ak0", "y_ak0", w_mel=10.0, cluster_mode="cluster_max"),
+    }
+
+    # 2. 100-draw 1-lesion-per-patient calibration stability (Dunn et al. 2023)
+    dunn_summary = {}
+    for key, scol, w_mel in [("binary_base", "p_mal", 1.0), ("head11_crc_rho10_w10", "r_rho10_ak1", 10.0)]:
+        ov_sens, ov_spec, tb_sens, tb_spec, mel_sens = [], [], [], [], []
+        for s_i in range(100):
+            res = _run_per_archive(scol, "y_native", w_mel=w_mel, cluster_mode="one_per_patient", seed=100 + s_i)
+            ov_sens.append(res["overall"]["sens"])
+            ov_spec.append(res["overall"]["spec"])
+            tb_sens.append(res["tier_b"]["sens"])
+            tb_spec.append(res["tier_b"]["spec"])
+            mel_sens.append(res["melanoma"]["all_sens"])
+        dunn_summary[key] = {
+            "n_draws": 100,
+            "ov_sens_mean": float(np.mean(ov_sens)),
+            "ov_sens_sd": float(np.std(ov_sens, ddof=1)),
+            "ov_spec_mean": float(np.mean(ov_spec)),
+            "ov_spec_sd": float(np.std(ov_spec, ddof=1)),
+            "tb_sens_mean": float(np.mean(tb_sens)),
+            "tb_sens_sd": float(np.std(tb_sens, ddof=1)),
+            "tb_spec_mean": float(np.mean(tb_spec)),
+            "tb_spec_sd": float(np.std(tb_spec, ddof=1)),
+            "mel_sens_mean": float(np.mean(mel_sens)),
+            "mel_sens_sd": float(np.std(mel_sens, ddof=1)),
+        }
+
+    return {
+        "per_archive_crc_sweep": crc_sweep,
+        "crc_harmonized_endpoints": crc_harmonized,
+        "patient_cluster_100draw_dunn": dunn_summary,
+    }
+
+
+def _mlls_em_prior(p_src_scores: np.ndarray, pi_src: float, max_iter: int = 200) -> tuple[float, np.ndarray]:
+    """Unlabeled Maximum Likelihood Label Shift (Saerens et al. 2002 / Alexandari et al. 2020) EM."""
+    p = np.clip(p_src_scores, 1e-6, 1.0 - 1e-6)
+    pi_t = float(pi_src)
+    for _ in range(max_iter):
+        num = p * (pi_t / pi_src)
+        den = num + (1.0 - p) * ((1.0 - pi_t) / (1.0 - pi_src))
+        q = num / np.clip(den, 1e-12, None)
+        pi_new = float(np.clip(np.mean(q), 1e-4, 1.0 - 1e-4))
+        if abs(pi_new - pi_t) < 1e-7:
+            pi_t = pi_new
+            break
+        pi_t = pi_new
+    num = p * (pi_t / pi_src)
+    den = num + (1.0 - p) * ((1.0 - pi_t) / (1.0 - pi_src))
+    return pi_t, num / np.clip(den, 1e-12, None)
+
+
+def _eval_four_regime_shift(df: pd.DataFrame) -> dict[str, Any]:
+    """Evaluate Label-Shift CP (Podkopaev & Ramdas 2021), Nonexchangeable CP (Barber et al. 2023), & Beta-PAC Accrual Law."""
+    in_scope = (df["biopsy_proven"] == True) & (df["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")  # noqa: E712
+    src_cal = df[(df["split"] == "cal") & in_scope & df["source_dataset"].isin(TIER_A_DS)].copy()
+    tb_all = df[df["split"].isin(["cal", "test"]) & in_scope & df["source_dataset"].isin(TIER_B_DS)].copy()
+
+    pi_src = float(src_cal["y_native"].mean())
+    src_p = src_cal["p_mal"].to_numpy(float)
+    src_y = src_cal["y_native"].to_numpy(int)
+
+    # 1. Label-Shift CP (Podkopaev & Ramdas, NeurIPS 2021)
+    lscp_out: dict[str, Any] = {"pi_src_tier_a_cal": pi_src, "targets": {}}
+    for tname, tdf in [
+        ("MRA_MIDAS", tb_all[tb_all["source_dataset"] == "mra_midas"]),
+        ("TIER_B_POOLED", tb_all),
+        ("DDI", tb_all[tb_all["source_dataset"] == "ddi"]),
+        ("DDI2", tb_all[tb_all["source_dataset"] == "ddi2"]),
+        ("FST_IV_VI", tb_all[tb_all["fst_clinician"].isin([4, 5, 6])]),
+    ]:
+        yt = tdf["y_native"].to_numpy(int)
+        pt = tdf["p_mal"].to_numpy(float)
+        is_mel = (tdf["dx_11class"].astype(str) == "mel").to_numpy()
+        is_f46 = tdf["fst_clinician"].isin([4, 5, 6]).to_numpy()
+
+        pi_hat, p_ls_tgt = _mlls_em_prior(pt, pi_src)
+        _, p_ls_src = _mlls_em_prior(src_p, pi_src)  # Wait: reweight source using target pi_hat!
+        num_s = np.clip(src_p, 1e-6, 1 - 1e-6) * (pi_hat / pi_src)
+        den_s = num_s + (1.0 - np.clip(src_p, 1e-6, 1 - 1e-6)) * ((1.0 - pi_hat) / (1.0 - pi_src))
+        p_ls_src = num_s / np.clip(den_s, 1e-12, None)
+
+        raw_cal = _cal_metrics(yt, pt)
+        ls_cal = _cal_metrics(yt, p_ls_tgt)
+
+        # Podkopaev & Ramdas exact marginal label-shift weighted conformal set at alpha=0.05
+        # Score s(x, y) = 1 - p_ls(y | x); weight w(y) = pi_hat/pi_src if y=1 else (1-pi_hat)/(1-pi_src)
+        w1 = pi_hat / pi_src
+        w0 = (1.0 - pi_hat) / (1.0 - pi_src)
+        s_cal_true = np.where(src_y == 1, 1.0 - p_ls_src, p_ls_src)
+        w_cal_true = np.where(src_y == 1, w1, w0)
+        q_marg_y1 = weighted_conformal_quantile(s_cal_true, w_cal_true, w1, alpha=0.05)
+        q_marg_y0 = weighted_conformal_quantile(s_cal_true, w_cal_true, w0, alpha=0.05)
+        in_1 = (1.0 - p_ls_tgt) <= q_marg_y1
+        in_0 = p_ls_tgt <= q_marg_y0
+        covered = np.where(yt == 1, in_1, in_0)
+        disch = in_0 & (~in_1)
+        fn = int(((yt == 1) & disch).sum())
+        tn = int(((yt == 0) & disch).sum())
+        mel_fn = int((is_mel & disch).sum())
+        f46_m = (yt == 1) & is_f46
+        f46_fn = int((f46_m & disch).sum())
+
+        # Label-conditional LS-CP check (exact invariance proof: w1 cancels on Y=1, p_ls monotone in p_mal!)
+        q1_lc_ls = _vovk_q(1.0 - p_ls_src[src_y == 1], 0.05)
+        q1_lc_raw = _vovk_q(1.0 - src_p[src_y == 1], 0.05)
+        miss_lc_ls = int(((yt == 1) & ((1.0 - p_ls_tgt) > q1_lc_ls)).sum())
+        miss_lc_raw = int(((yt == 1) & ((1.0 - pt) > q1_lc_raw)).sum())
+
+        lscp_out["targets"][tname] = {
+            "n": int(len(tdf)),
+            "pi_true": float(yt.mean()),
+            "pi_mlls_est": pi_hat,
+            "w0_over_w1": float(w0 / max(1e-12, w1)),
+            "raw_brier": raw_cal["brier"],
+            "raw_ece": raw_cal["ece"],
+            "mlls_brier": ls_cal["brier"],
+            "mlls_ece": ls_cal["ece"],
+            "marginal_lscp_coverage": float(covered.mean()),
+            "marginal_lscp_sens": float(1.0 - fn / max(1, int((yt == 1).sum()))),
+            "marginal_lscp_spec": float(tn / max(1, int((yt == 0).sum()))),
+            "marginal_lscp_mel_sens": float(1.0 - mel_fn / max(1, int(is_mel.sum()))) if is_mel.sum() > 0 else None,
+            "marginal_lscp_fst46_sens": float(1.0 - f46_fn / max(1, int(f46_m.sum()))) if f46_m.sum() > 0 else None,
+            "label_cond_lscp_exact_diff_fn": int(miss_lc_ls - miss_lc_raw),
+        }
+
+    # 2. Nonexchangeable CP (Barber et al., Annals of Statistics 2023) — exponential decay weights on streaming target
+    nexcp_out: dict[str, Any] = {}
+    s_src_m = 1.0 - src_p[src_y == 1]
+    s_src_b = src_p[src_y == 0]
+    q0_fixed = _vovk_q(s_src_b, 0.15)
+    for tname, tdf in [
+        ("MRA_MIDAS", tb_all[tb_all["source_dataset"] == "mra_midas"]),
+        ("TIER_B_POOLED", tb_all),
+        ("DDI", tb_all[tb_all["source_dataset"] == "ddi"]),
+        ("DDI2", tb_all[tb_all["source_dataset"] == "ddi2"]),
+        ("FST_IV_VI", tb_all[tb_all["fst_clinician"].isin([4, 5, 6])]),
+    ]:
+        pats = tdf["patient_uid"].astype(str).unique().tolist()
+        pat_to_idx = {p: np.where(tdf["patient_uid"].astype(str).to_numpy() == p)[0] for p in pats}
+        yt_arr = tdf["y_native"].to_numpy(int)
+        pt_arr = tdf["p_mal"].to_numpy(float)
+        nexcp_out[tname] = {}
+        for regime, pi_aud in [("selective_0pct", 0.0), ("audited_10pct", 0.10)]:
+            nexcp_out[tname][regime] = {}
+            for rho_dec in (0.99, 0.995):
+                sens_runs, spec_runs, frz_runs = [], [], []
+                for perm_i in range(20):
+                    rng = np.random.default_rng(42 + perm_i)
+                    order_p = rng.permutation(pats)
+                    idx_stream = np.concatenate([pat_to_idx[p] for p in order_p])
+                    # Source scores start at age 0; as target cancers arrive, source weights decay by rho_dec^(k_step)
+                    mal_scores = list(s_src_m)
+                    mal_ages = [0] * len(s_src_m)
+                    mal_mult = [1.0] * len(s_src_m)
+                    fn, tn, aud_ben, n_frz = 0, 0, 0, 0
+                    step_t = 0
+                    delay = 10
+                    pending: list[tuple[int, float, int, bool, bool]] = []
+                    for pos, ix in enumerate(idx_stream):
+                        # Resolve delayed feedback
+                        while pending and pending[0][0] <= pos:
+                            _, sc_fb, y_fb, ref_fb, aud_fb = pending.pop(0)
+                            if y_fb == 1 and (ref_fb or aud_fb):
+                                step_t += 1
+                                mal_scores.append(sc_fb)
+                                mal_ages.append(step_t)
+                                mal_mult.append(1.0 if ref_fb else (1.0 / pi_aud))
+                        ages_arr = np.asarray(mal_ages, dtype=float)
+                        w_nex = np.asarray(mal_mult, dtype=float) * (rho_dec ** (step_t - ages_arr))
+                        q1_t = weighted_conformal_quantile(np.asarray(mal_scores, float), w_nex, 1.0, alpha=0.05)
+                        if q1_t >= 1.0 - 1e-12:
+                            n_frz += 1
+                        pv = float(pt_arr[ix])
+                        yv = int(yt_arr[ix])
+                        in_m = (1.0 - pv) <= q1_t
+                        in_b = pv <= q0_fixed
+                        disch = bool(in_b and not in_m)
+                        aud = bool(disch and (pi_aud > 0.0) and (rng.random() < pi_aud))
+                        if yv == 1 and disch:
+                            fn += 1
+                        if yv == 0 and disch:
+                            if aud:
+                                aud_ben += 1
+                            else:
+                                tn += 1
+                        pending.append((pos + delay, 1.0 - pv, yv, not disch, aud))
+                    nm = int((yt_arr == 1).sum())
+                    nb = int((yt_arr == 0).sum())
+                    sens_runs.append(1.0 - fn / max(1, nm))
+                    spec_runs.append(tn / max(1, nb))
+                    frz_runs.append(n_frz / len(idx_stream))
+                nexcp_out[tname][regime][f"rho_{rho_dec}"] = {
+                    "sens_mean": float(np.mean(sens_runs)),
+                    "sens_sd": float(np.std(sens_runs, ddof=1)),
+                    "eff_spec_mean": float(np.mean(spec_runs)),
+                    "eff_spec_sd": float(np.std(spec_runs, ddof=1)),
+                    "freeze_frac_mean": float(np.mean(frz_runs)),
+                }
+
+    # 3. Beta-Order-Statistic PAC Local Accrual Law (Exact Analytic Theorem!)
+    beta_law = []
+    for n_m in (18, 19, 25, 30, 40, 59, 80, 100, 150):
+        k = int(np.ceil((n_m + 1) * 0.95))
+        if k > n_m:
+            beta_law.append({
+                "n_cal_mal": n_m,
+                "k": k,
+                "clamped_deterministic": True,
+                "pac_95_sens_floor": 1.0,
+                "prob_overshoot_ge99": 1.0,
+                "biopsies_mra_40pct": int(np.ceil(n_m / 0.40)),
+                "biopsies_ddi_26pct": int(np.ceil(n_m / 0.261)),
+                "biopsies_fst46_17pct": int(np.ceil(n_m / 0.1706)),
+                "biopsies_ddi2_11pct": int(np.ceil(n_m / 0.107)),
+            })
+        else:
+            a_b, b_b = float(k), float(n_m + 1 - k)
+            beta_law.append({
+                "n_cal_mal": n_m,
+                "k": k,
+                "clamped_deterministic": False,
+                "expected_sens": float(a_b / (a_b + b_b)),
+                "pac_95_sens_floor": float(beta_dist.ppf(0.05, a_b, b_b)),
+                "prob_overshoot_ge99": float(1.0 - beta_dist.cdf(0.99, a_b, b_b)),
+                "biopsies_mra_40pct": int(np.ceil(n_m / 0.40)),
+                "biopsies_ddi_26pct": int(np.ceil(n_m / 0.261)),
+                "biopsies_fst46_17pct": int(np.ceil(n_m / 0.1706)),
+                "biopsies_ddi2_11pct": int(np.ceil(n_m / 0.107)),
+            })
+
+    return {
+        "label_shift_cp": lscp_out,
+        "nonexchangeable_cp": nexcp_out,
+        "beta_pac_accrual_law": beta_law,
+    }
+
+
+def _eval_epidemiological_audits(df: pd.DataFrame, crc_res: dict[str, Any]) -> dict[str, Any]:
+    """MILK10k optical colorimetric proxy audit + Spectrum-shifted 2% primary-care & specialist DCA."""
+    in_scope = (df["biopsy_proven"] == True) & (df["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")  # noqa: E712
+    te = df[(df["split"] == "test") & in_scope].copy()
+
+    # 1. MILK10k optical colorimetric proxy (explicitly non-equivalent to clinician FST!)
+    milk_te = te[te["source_dataset"] == "milk10k"].copy()
+    milk_cal = df[(df["split"] == "cal") & in_scope & (df["source_dataset"] == "milk10k")].copy()
+    milk_tone_audit = {}
+    if "milk_tone_inverted" in milk_te.columns:
+        # Per-archive MILK10k conformal predictions
+        cm = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=True)
+        cm.fit(
+            milk_cal["r_rho10_ak1"].to_numpy(float),
+            milk_cal["y_native"].to_numpy(int),
+            [Modality(str(x)) for x in milk_cal["modality"]],
+            [AnatomicalDomain(str(x)) for x in milk_cal["anatomical_domain"]],
+            _fst_list(milk_cal),
+        )
+        for lvl, grp in milk_te.groupby(milk_te["milk_tone_inverted"].fillna(-1).astype(int)):
+            if lvl < 0:
+                continue
+            y = grp["y_native"].to_numpy(int)
+            a_bin = float(roc_auc_score(y, grp["p_mal"])) if len(np.unique(y)) == 2 else None
+            a_11 = float(roc_auc_score(y, grp["p_mal11_ak1"])) if len(np.unique(y)) == 2 else None
+            milk_tone_audit[f"tone_{lvl}"] = {
+                "n": int(len(grp)),
+                "n_mal": int(y.sum()),
+                "n_ben": int((y == 0).sum()),
+                "binary_auroc": a_bin,
+                "head11_auroc": a_11,
+            }
+
+    # 2. Spectrum-shifted 2% primary-care DCA + Specialist (10%, 20%, 30%) CRC DCA
+    crc_ov = crc_res["per_archive_crc_sweep"]["head11_rho10_w10"]["cluster_max"]["overall"]
+    base_ov = crc_res["per_archive_crc_sweep"]["binary_base"]["cluster_max"]["overall"]
+
+    def _nb(prev: float, sens: float, spec: float, pt: float) -> float:
+        return float(prev * sens - (1.0 - prev) * (1.0 - spec) * (pt / (1.0 - pt)))
+
+    # Break-even benign specificity at 2% prevalence for NB(pt) > 0:
+    # 0.02 * sens - 0.98 * (1 - spec) * pt/(1-pt) > 0  =>  spec > 1 - (0.02 * sens * (1-pt)) / (0.98 * pt)
+    spec_shift_2pct = {}
+    for pt in (0.02, 0.05, 0.10):
+        odds = pt / (1.0 - pt)
+        be_spec_base = float(1.0 - (0.02 * base_ov["sens"]) / (0.98 * odds))
+        be_spec_crc = float(1.0 - (0.02 * crc_ov["sens"]) / (0.98 * odds))
+        ta_nb = float(0.02 - 0.98 * odds)
+        sweep_mult = {}
+        for m_s in (1.0, 1.5, 2.0, 2.5):
+            sp_b = min(0.99, base_ov["spec"] * m_s)
+            sp_c = min(0.99, crc_ov["spec"] * m_s)
+            sweep_mult[f"mult_{m_s:.1f}x"] = {
+                "base_spec_assumed": sp_b,
+                "base_nb": _nb(0.02, base_ov["sens"], sp_b, pt),
+                "crc_spec_assumed": sp_c,
+                "crc_nb": _nb(0.02, crc_ov["sens"], sp_c, pt),
+            }
+        spec_shift_2pct[f"pt_{int(round(100*pt)):02d}"] = {
+            "treat_all_nb": ta_nb,
+            "breakeven_spec_base": be_spec_base,
+            "breakeven_spec_crc": be_spec_crc,
+            "by_benign_spec_multiplier": sweep_mult,
+        }
+
+    specialist_dca = {}
+    for prev in (0.10, 0.20, 0.30):
+        specialist_dca[f"{int(round(100*prev))}pct"] = {}
+        for pt in (0.05, 0.10, 0.15, 0.20):
+            ta_nb = float(prev - (1.0 - prev) * (pt / (1.0 - pt)))
+            specialist_dca[f"{int(round(100*prev))}pct"][f"pt_{int(round(100*pt)):02d}"] = {
+                "treat_all_nb": ta_nb,
+                "base_cluster_max_nb": _nb(prev, base_ov["sens"], base_ov["spec"], pt),
+                "crc_cluster_max_nb": _nb(prev, crc_ov["sens"], crc_ov["spec"], pt),
+            }
+
+    return {
+        "milk10k_optical_proxy": milk_tone_audit,
+        "primary_care_2pct_spectrum_shift_dca": spec_shift_2pct,
+        "specialist_dca_cluster_max": specialist_dca,
+    }
+
+
+def _eval_abstention_complementarity(df: pd.DataFrame) -> dict[str, Any]:
+    """Audit conditional VLM information gain strictly inside encoder conformal abstention set C(x)={0,1} on VLM-500."""
+    pool500 = pd.read_parquet(PROCESSED / "vlm500_pool.parquet")
+    vpreds = pd.read_parquet(PROCESSED / "vlm500_predictions.parquet")
+    in_scope = (df["biopsy_proven"] == True) & (df["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")  # noqa: E712
+    cal_all = df[(df["split"] == "cal") & in_scope].copy()
+    te_idx = df.set_index("lesion_uid").loc[pool500["lesion_uid"].astype(str)].reset_index()
+
+    # Compute per-archive Cluster-Max abstention mask on VLM-500 for BOTH binary & head11 CRC!
+    out = {}
+    for enc_name, scol, w_mel in [("binary_equal_logit", "p_mal", 1.0), ("head11_crc_rho10_w10", "r_rho10_ak1", 10.0)]:
+        # Build per-archive Cluster-Max thresholds
+        cal_skeys = [
+            build_conformal_stratum_key(Modality(str(r["modality"])), AnatomicalDomain(str(r["anatomical_domain"])), f, True)
+            for (_, r), f in zip(cal_all.iterrows(), _fst_list(cal_all))
+        ]
+        cal_tmp = cal_all.assign(_sk=cal_skeys)
+        te_skeys = [
+            build_conformal_stratum_key(Modality(str(r["modality"])), AnatomicalDomain(str(r["anatomical_domain"])), f, True)
+            for (_, r), f in zip(te_idx.iterrows(), _fst_list(te_idx))
+        ]
+        abst = np.zeros(len(te_idx), dtype=bool)
+        for ds in ALL_DS:
+            c_ds = cal_tmp[cal_tmp["source_dataset"] == ds]
+            q1m, q0m = {}, {}
+            for sk, grp in c_ds.groupby("_sk"):
+                mg = grp[grp["y_native"] == 1]
+                bg = grp[grp["y_native"] == 0]
+                if len(mg):
+                    pm = mg.assign(_s=1.0 - mg[scol].to_numpy(float), _mel=(mg["dx_11class"].astype(str) == "mel")).groupby("patient_uid").agg(_s=("_s", "max"), _mel=("_mel", "any"))
+                    q1m[str(sk)] = _severity_crc_q1(pm["_s"].to_numpy(float), pm["_mel"].to_numpy(bool), 0.05, w_mel)
+                else:
+                    q1m[str(sk)] = 1.0
+                q0m[str(sk)] = _vovk_q(bg.groupby("patient_uid")[scol].max().to_numpy(float), 0.15) if len(bg) else 1.0
+            for i in range(len(te_idx)):
+                if te_idx["source_dataset"].iloc[i] != ds:
+                    continue
+                pv = float(te_idx[scol].iloc[i])
+                sk = te_skeys[i]
+                in_m = (1.0 - pv) <= q1m.get(sk, 1.0)
+                in_b = pv <= q0m.get(sk, 1.0)
+                abst[i] = bool((in_m and in_b) or ((not in_m) and (not in_b)))
+
+        sub_y = te_idx.loc[abst, "y_native"].to_numpy(int)
+        sub_enc = te_idx.loc[abst, scol].to_numpy(float)
+        sub_uids = te_idx.loc[abst, "lesion_uid"].astype(str).tolist()
+        enc_auc = float(roc_auc_score(sub_y, sub_enc))
+        r_enc = pd.Series(sub_enc).rank(pct=True).to_numpy()
+        vlm_in_abst = {}
+        for tag in ("qwen2_5_vl_3b_instruct", "qwen2_5_vl_7b", "qwen2_5_vl_32b", "medgemma_4b_it", "medgemma_27b_it"):
+            vp = vpreds[vpreds["model_tag"] == tag].set_index("lesion_uid").loc[sub_uids, "p_logprob"].to_numpy(float)
+            r_v = pd.Series(vp).rank(pct=True).to_numpy()
+            vlm_in_abst[tag] = {
+                "vlm_conditional_auroc": float(roc_auc_score(sub_y, vp)),
+                "blend_70_30_auroc": float(roc_auc_score(sub_y, 0.7 * r_enc + 0.3 * r_v)),
+            }
+        out[enc_name] = {
+            "n_abstained": int(abst.sum()),
+            "n_abstained_mal": int(sub_y.sum()),
+            "encoder_conditional_auroc": enc_auc,
+            "vlms_in_abstention_zone": vlm_in_abst,
+        }
+    return out
+
+
+def main() -> int:
+    print("1/5 Extracting frozen head_11class logits across 11,320 clean lesions...", flush=True)
+    df, head11_meta = _extract_head11_all()
+    print("2/5 Auditing Binary-Head Subspace Collapse & Harmonized AK endpoints...", flush=True)
+    subspace = _audit_subspace_collapse(df)
+    print("3/5 Running Zero-Split Severity-Weighted CRC & Exact Patient-Cluster Conformal...", flush=True)
+    crc_res = _eval_per_archive_crc_and_cluster(df)
+    print("4/5 Running Four-Regime Shift Taxonomy (Label-Shift CP, NexCP, Beta-PAC Law)...", flush=True)
+    shift_res = _eval_four_regime_shift(df)
+    print("5/5 Running MILK10k Colorimetric, Spectrum-Shift DCA & Abstention Complementarity...", flush=True)
+    epi_res = _eval_epidemiological_audits(df, crc_res)
+    comp_res = _eval_abstention_complementarity(df)
+
+    payload = {
+        "head11_meta": head11_meta,
+        "subspace_collapse": subspace,
+        "severity_crc_and_patient_cluster": crc_res,
+        "four_regime_shift": shift_res,
+        "epidemiological_audits": epi_res,
+        "abstention_complementarity_baseline": comp_res,
+    }
+    OUT_JSON.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    # Also merge cleanly into paper_stats_verified.json under natcomm_phase1
+    pstats = json.loads((PROCESSED / "paper_stats_verified.json").read_text(encoding="utf-8"))
+    pstats["natcomm_phase1"] = payload
+    (PROCESSED / "paper_stats_verified.json").write_text(json.dumps(pstats, indent=2), encoding="utf-8")
+
+    print("\n=== PHASE 1 HEADLINE SUMMARY ===")
+    print("Head-11 repro max abs err:", head11_meta["repro_max_abs_err_p_mal"])
+    print("Melanoma-vs-Benign AUROC (binary -> head11 l_mel):")
+    for ck, v in subspace["melanoma_vs_benign"].items():
+        print(f"  {ck:16s}: {v['binary_p_mal_auroc']:.4f} -> {v['head11_l_mel_auroc']:.4f} (Δ={v['delta_auroc']:+.4f}, boot Holm P={v['cluster_boot_holm_p']:.4f})")
+    print("Macro-7archive AUROC (native / AK=1 / AK=0):")
+    for ep in ("native", "harmonized_ak1", "harmonized_ak0_invasive"):
+        m7 = subspace["endpoints"][ep]["macro_7archive"]
+        ov = subspace["endpoints"][ep]["cohorts"]["OVERALL"]
+        print(f"  {ep:24s}: macro7 {m7['binary_p_mal']:.4f}->{m7['head11_sum']:.4f}/{m7['head11_r_rho3']:.4f} | overall {ov['binary_p_mal']:.4f}->{ov['head11_sum']:.4f}/{ov['head11_r_rho3']:.4f}")
+    print("Zero-Split Per-Archive Severity CRC (Cluster-Max):")
+    for k in ("binary_base", "head11_rho1_w1", "head11_rho3_w5", "head11_rho10_w10"):
+        r = crc_res["per_archive_crc_sweep"][k]["cluster_max"]
+        print(f"  {k:18s}: sens={100*r['overall']['sens']:.2f}% spec={100*r['overall']['spec']:.2f}% | mel={100*r['melanoma']['all_sens']:.2f}% (FN={r['melanoma']['all_fn']}) TB_mel={100*r['melanoma']['tier_b_sens']:.2f}%")
+    print("Label-Shift CP (Podkopaev & Ramdas):")
+    for tn, v in shift_res["label_shift_cp"]["targets"].items():
+        print(f"  {tn:14s}: pi {v['pi_true']:.3f} vs MLLS {v['pi_mlls_est']:.3f} | Brier {v['raw_brier']:.4f}->{v['mlls_brier']:.4f} | marg cov={100*v['marginal_lscp_coverage']:.2f}% sens={100*v['marginal_lscp_sens']:.2f}% mel={100*(v['marginal_lscp_mel_sens'] or 0):.1f}%")
+    print("Abstention Complementarity (head11_crc_rho10_w10):")
+    c11 = comp_res["head11_crc_rho10_w10"]
+    print(f"  n_abst={c11['n_abstained']} (mal={c11['n_abstained_mal']}) | enc={c11['encoder_conditional_auroc']:.4f} | VLMs=" + ", ".join(f"{k}:{v['vlm_conditional_auroc']:.3f}" for k, v in c11["vlms_in_abstention_zone"].items()))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
