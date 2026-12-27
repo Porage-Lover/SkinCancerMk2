@@ -236,19 +236,17 @@ def _load_vlm_strict_bf16(model_id: str, hf_token: Optional[str]):
     if "qwen2.5-vl" in ml:
         from transformers import Qwen2_5_VLForConditionalGeneration
 
-        model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-            model_id, torch_dtype=torch.bfloat16, device_map="auto", token=hf_token
-        ).eval()
+        cls = Qwen2_5_VLForConditionalGeneration
     elif "llama-3.2" in ml or "mllama" in ml:
         from transformers import MllamaForConditionalGeneration
 
-        model = MllamaForConditionalGeneration.from_pretrained(
-            model_id, torch_dtype=torch.bfloat16, device_map="auto", token=hf_token
-        ).eval()
+        cls = MllamaForConditionalGeneration
     else:
-        model = AutoModelForImageTextToText.from_pretrained(
-            model_id, torch_dtype=torch.bfloat16, device_map="auto", token=hf_token
-        ).eval()
+        cls = AutoModelForImageTextToText
+    try:
+        model = cls.from_pretrained(model_id, dtype=torch.bfloat16, device_map="auto", token=hf_token).eval()
+    except TypeError:
+        model = cls.from_pretrained(model_id, torch_dtype=torch.bfloat16, device_map="auto", token=hf_token).eval()
     return model, processor
 
 
@@ -659,7 +657,7 @@ def run_task_2d_zeroshot_encoders(
     dermfm_src = root / "third_party" / "DermFM-Zero" / "src"
     specs = [
         ("dermfm_zero_zeroshot", "hf-hub:redlessone/DermFM-Zero", True),
-        ("dermlip_panderm_zeroshot", "hf-hub:redlessone/DermLIP_PanDerm-base-w-PubMed-256", False),
+        ("dermlip_panderm_zeroshot", "hf-hub:redlessone/DermLIP_PanDerm-base-w-PubMed-256", True),
     ]
     for tag, hub_id, use_fork in specs:
         print(f"\n[2D] Loading zero-shot frozen {tag} ({hub_id})...", flush=True)

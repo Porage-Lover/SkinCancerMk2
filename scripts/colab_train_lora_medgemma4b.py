@@ -188,9 +188,14 @@ def main() -> int:
 
     print(f"Loading {args.model_id} in strict native bfloat16 for Rank-{args.lora_r} Tier-A LoRA...", flush=True)
     processor = AutoProcessor.from_pretrained(args.model_id, token=hf_token)
-    base_model = AutoModelForImageTextToText.from_pretrained(
-        args.model_id, torch_dtype=torch.bfloat16, device_map="auto", token=hf_token
-    )
+    try:
+        base_model = AutoModelForImageTextToText.from_pretrained(
+            args.model_id, dtype=torch.bfloat16, device_map="auto", token=hf_token
+        )
+    except TypeError:
+        base_model = AutoModelForImageTextToText.from_pretrained(
+            args.model_id, torch_dtype=torch.bfloat16, device_map="auto", token=hf_token
+        )
     lora_cfg = LoraConfig(
         r=args.lora_r,
         lora_alpha=args.lora_r * 2,
@@ -279,9 +284,14 @@ def main() -> int:
 
     del model, base_model
     torch.cuda.empty_cache()
-    base_reload = AutoModelForImageTextToText.from_pretrained(
-        args.model_id, torch_dtype=torch.bfloat16, device_map="auto", token=hf_token
-    )
+    try:
+        base_reload = AutoModelForImageTextToText.from_pretrained(
+            args.model_id, dtype=torch.bfloat16, device_map="auto", token=hf_token
+        )
+    except TypeError:
+        base_reload = AutoModelForImageTextToText.from_pretrained(
+            args.model_id, torch_dtype=torch.bfloat16, device_map="auto", token=hf_token
+        )
     best_model = PeftModel.from_pretrained(base_reload, best_adapter_dir).eval()
 
     val_sub = val_df.head(50) if args.limit_train is not None else val_df
