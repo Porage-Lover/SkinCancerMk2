@@ -132,14 +132,41 @@ Excl.\ 3 overlap rows ($n = 746$) & 0.7427 & \multicolumn{2}{c}{0.9554} & \multi
 \textbf{Protocol / Audit Component} & \textbf{Exact Executed Specification and Verified Results} \\
 \midrule
 Open-weights VLMs ($N = 500$) & Qwen/Qwen2.5-VL-3B-Instruct, 7B-Instruct, 32B-Instruct; google/medgemma-4b-it, google/medgemma-27b-it. Strict native 16-bit bfloat16 (0 quantization); CUDA bfloat16 (A100/L4) except single-view MedGemma-4B on Apple Silicon MPS bfloat16. Max image side 768\,px. \\
-Open-VLM log-odds prompt & Verbatim: ``You are a board-certified dermatologist. Patient age=\{age\}, sex=\{sex\}, anatomical\_site=\{site\}, modality=\{modality\}. Is biopsy or urgent specialist malignancy evaluation recommended for this lesion? Answer with strictly one word: Yes or No.'' Qwen-3B and Qwen-7B summed all 6 disjoint Yes/No token variants; Qwen-32B, MedGemma-4B and MedGemma-27B exported 5-variant sums (omitting bare uppercase YES/NO), audited via exact residual softmax mass bounds below. \\
+Open-VLM log-odds prompt & Verbatim: ``You are a board-certified dermatologist. Patient age=\{age\}, sex=\{sex\}, anatomical\_site=\{site\}, modality=\{modality\}. Is biopsy or urgent specialist malignancy evaluation recommended for this lesion? Answer with strictly one word: Yes or No.'' Qwen-3B and Qwen-7B summed all 6 disjoint Yes/No token variants; Qwen-32B, MedGemma-4B and MedGemma-27B were exported by an earlier inference script pass omitting bare uppercase YES/NO before unifying all 6 variants, audited via exact residual softmax mass bounds below. \\
 Open-VLM verbalized JSON & Greedy decoding (max\_new\_tokens = 160, closing-brace stop): JSON with biopsy\_recommended (bool), confidence\_pct (0--100), top\_diagnosis, rationale. \\
 Cloud Gemini 3.5 comparators & API endpoint generativelanguage.googleapis.com/\allowbreak v1beta/models/\{model\}:generateContent invoked offline on Nested-120 (December 2026); model identifiers gemini-3.5-flash and gemini-3.5-flash-lite. Settings: temperature = 0.0, responseMimeType = application/json, structured JSON schema, thinkingConfig.thinkingBudget = 512 (Flash), JPEG up to 1,024\,px; both dermoscopic and clinical images supplied on paired encounters ($n = 48$). \\
 Gemini 3.5 verbatim prompt & System: ``You are a board-certified dermatologist evaluating skin lesion imagery. Return JSON with fields: top\_diagnosis (str), confidence\_pct (0-100), biopsy\_recommended (bool), and rationale (concise clinical explanation).'' User: ``Patient age=\{age\}, sex=\{sex\}, anatomical\_site=\{site\}, modality=\{modality\}. Provide top\_diagnosis, confidence\_pct (0-100), biopsy\_recommended (bool), and rationale.'' \\
 \midrule
 VLM-500 Tier-A ($n = 197$) AUROC (95\% cluster CI) & Primary equal-logit: \textbf{0.9382 (0.8965--0.9757)}; MedGemma-27B: 0.7991 (0.7408--0.8576); MedGemma-4B: 0.7308 (0.6609--0.7966); Qwen-3B: 0.7137 (0.6427--0.7828); Qwen-7B: 0.6819 (0.6078--0.7517); Qwen-32B: 0.6542 (0.5786--0.7311). \\
 Single-view equal-logit sensitivity (clinical view masked on all 139 paired encounters) & Dual-view vs.\ single-view dermoscopy-only AUROC: Overall-500 \textbf{0.8446 vs.\ 0.8436} ($\Delta = -0.0010$); Paired-139 \textbf{0.8173 vs.\ 0.8156} ($-0.0017$); Tier-B 303 \textbf{0.7315 vs.\ 0.7297} ($-0.0018$); FST IV--VI 218 \textbf{0.7219 vs.\ 0.7179} ($-0.0039$); Nested-120 \textbf{0.7725 vs.\ 0.7769} ($+0.0045$); Nested-48 paired \textbf{0.7302 vs.\ 0.7619} ($+0.0317$). Confirms dual-view input asymmetry does not explain the VLM gap. \\
-Open-VLM raw log-odds calibration \& 5-vs-6 token adversarial AUROC bounds ($N = 500$) & Qwen-3B (6-var.): Brier 0.2798, ECE 0.2883 (med.\ mass 99.7644\%). Qwen-7B (6-var.): Brier 0.3807, ECE 0.3892 (med.\ mass 99.9556\%). Qwen-32B (5-var.): Brier 0.3536, ECE 0.3460, med.\ mass 99.9966\% (min 99.9474\%), adv.\ AUROC $[0.6428, 0.6551]$. MedGemma-4B (5-var.): Brier 0.5829, ECE 0.5831, med.\ mass 99.9993\% (min 99.9562\%), adv.\ AUROC $[0.6138, 0.6319]$. MedGemma-27B (5-var.): Brier 0.5820, ECE 0.5975, med.\ mass 99.8393\% (min 99.2371\%), adv.\ AUROC $[0.5767, 0.6488]$. \\
+Open-VLM raw vs.\ 5-fold OOF temp./Platt calibration \& 5-vs-6 token adversarial AUROC bounds ($N = 500$) & Qwen-3B (6-var.): raw Brier/ECE 0.2798/0.2883, OOF temp.\ 0.2501/0.1935, OOF Platt 0.1933/0.0499 (med.\ mass 99.7644\%). Qwen-7B (6-var.): raw 0.3807/0.3892, OOF temp.\ 0.2498/0.2004, OOF Platt 0.1984/0.0466 (med.\ mass 99.9556\%). Qwen-32B (5-var.): raw 0.3536/0.3460, OOF temp.\ 0.2480/0.2071, OOF Platt 0.2001/0.0395, med.\ mass 99.9966\% (min 99.9474\%), adv.\ AUROC $[0.6428, 0.6551]$. MedGemma-4B (5-var.): raw 0.5829/0.5831, OOF temp.\ 0.2666/0.2382, OOF Platt 0.2098/0.0192, med.\ mass 99.9993\% (min 99.9562\%), adv.\ AUROC $[0.6138, 0.6319]$. MedGemma-27B (5-var.): raw 0.5820/0.5975, OOF temp.\ 0.2603/0.2224, OOF Platt 0.2064/0.0245, med.\ mass 99.8393\% (min 99.2371\%), adv.\ AUROC $[0.5767, 0.6488]$. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[!htbp]
+\centering
+\renewcommand{\tablename}{Supplementary Table}
+\caption{\textbf{Low-dimensional covariate-shift WCP sensitivity audit (PCA-16 embeddings [19 features] and 3-raw-logit score space [6 features], $C = 0.5$).} Five-fold patient-grouped L2 logistic domain classifiers ($C = 0.5$, clipped $[1\text{st}, 99\text{th}]$ percentiles) evaluated identically to Table~2b on primary equal-logit ($n_{\mathrm{src}} = 1,099$ Tier-A calibration lesions). Even in 6-feature logit+modality space, DDI, DDI-2 and FST IV--VI still collapse to 0.00\%--2.86\% specificity, whereas eliminating MRA-MIDAS clamping (0.2\%) drops sensitivity below 95\% (93.79\%), exposing residual concept shift beyond covariate shift.}
+\scriptsize
+\setlength{\tabcolsep}{1.8pt}
+\begin{tabular}{@{}l l c c c c c c c@{}}
+\toprule
+\textbf{Feature space} & \textbf{Cohort} & \textbf{Dom.\ AUC} & \textbf{Kish ESS (\%)} & \textbf{Med.\ $p_{\infty}^{\mathrm{all}}$} & \textbf{Med.\ $p_{\infty}^{\mathrm{mal}}$} & \textbf{Clmp.\ (\%)} & \textbf{Sens.\ (\%)} & \textbf{Spec.\ (\%)} \\
+\midrule
+PCA-16 + 3 mod. & Tier-A i.i.d.\ (ctrl) & 0.490 & 1,057.3 (96.2) & 0.0009 & 0.0017 & 0.8 & 96.21 & 66.67 \\
+(19 features) & MRA-MIDAS & 0.922 & 7.0 (0.6) & 0.0040 & 0.0129 & 33.4 & 97.86 & 32.45 \\
+& Tier-B Pooled & 0.891 & 52.9 (4.8) & 0.0078 & 0.0319 & 45.2 & 97.31 & 20.45 \\
+& DDI & 1.000 & 119.4 (10.9) & 0.9628 & 0.9895 & 100.0 & 100.00 & 0.00 \\
+& DDI-2 & 0.997 & 6.1 (0.6) & 0.2103 & 0.3988 & 86.7 & 98.53 & 1.39 \\
+& FST IV--VI & 0.972 & 15.8 (1.4) & 0.1903 & 0.8475 & 88.9 & 100.00 & 4.00 \\
+\midrule
+3 logits + 3 mod. & Tier-A i.i.d.\ (ctrl) & 0.478 & 1,096.4 (99.8) & 0.0009 & 0.0017 & 0.5 & 95.82 & 66.97 \\
+(6 features) & MRA-MIDAS & 0.709 & 644.4 (58.6) & 0.0011 & 0.0017 & 0.2 & 93.79 & 47.06 \\
+& Tier-B Pooled & 0.782 & 441.0 (40.1) & 0.0026 & 0.0068 & 15.7 & 94.19 & 34.98 \\
+& DDI & 0.975 & 22.9 (2.1) & 0.0198 & 0.0716 & 57.9 & 100.00 & 0.00 \\
+& DDI-2 & 0.984 & 12.9 (1.2) & 0.0190 & 0.0882 & 60.8 & 100.00 & 0.00 \\
+& FST IV--VI & 0.948 & 25.0 (2.3) & 0.0176 & 0.3421 & 84.1 & 100.00 & 2.86 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -180,7 +207,7 @@ Complete item-by-item mapping of the main manuscript and Supplementary Informati
 21 & Model development details \& OOF equal-logit selection & \S2.2; \S4.2; Suppl.\ Table 2 & Complete \\
 22 & Model specification (LoRA targets, equal-logit $T^{*}$, quantiles) & \S4.2--4.4; Suppl.\ Table 3 & Complete \\
 23a--b & Overall, per-archive \& subgroup metrics, Brier/ECE, CIs, DCA & \S2.2--2.4; Tables 1--3; Suppl.\ 1--3 & Complete \\
-24 & Model updating (WCP $p_{\infty}$, selective-label ACI, 8-var.\ ablation) & \S2.3; \S4.4; Table 2; Fig.\ 3 & Complete \\
+24 & Model updating (WCP $p_{\infty}$ + low-dim.\ WCP, selective-label ACI, 8-var.\ ablation) & \S2.3; \S4.4; Table 2; Suppl.\ Table 4; Fig.\ 3 & Complete \\
 25 & Interpretation of melanoma cost, shift collapse \& VLM ties & Discussion & Complete \\
 26 & Limitations (retrospective bias, FST bins, overlap/backend bounds) & Discussion; Suppl.\ Table 3 & Complete \\
 27a--c & Clinical usability, FDA PCCP implications \& prospective study need & Discussion & Complete \\

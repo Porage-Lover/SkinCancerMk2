@@ -441,6 +441,17 @@ def main() -> int:
                     "gemini_3_5_flash_auroc": float(roc_auc_score(y120p, sub120_p["gemini_3_5_flash_verbal"])),
                     "ensemble_auroc": float(roc_auc_score(y120p, sub120_p[ref_col])),
                 }
+            from scripts.compute_v2_option_a_stats import _cluster_boot_p
+
+            g_dv = j_dv["patient_uid"].astype(str).to_numpy()
+            boot_p_dv = _cluster_boot_p(
+                y_dv,
+                j_dv["dv_logprob"].to_numpy(dtype=np.float64),
+                j_dv[f"{sv_tag}_logprob"].to_numpy(dtype=np.float64),
+                g_dv,
+                n_boot=2000,
+                seed=42,
+            )
             dualview_audit["models"][sv_tag] = {
                 "n": int(len(j_dv)),
                 "parse_ok_count": int(j_dv["dv_parse_ok"].sum()),
@@ -449,6 +460,7 @@ def main() -> int:
                 "dual_view_auroc": float(dl_dv["auroc_a"]),
                 "delta_auroc": float(dl_dv["delta_auroc"]),
                 "delong_p": float(dl_dv["p_value"]),
+                "cluster_boot_p": float(boot_p_dv),
                 "single_view_verbal_auroc": float(roc_auc_score(y_dv, j_dv[f"{sv_tag}_verbal"])),
                 "dual_view_verbal_auroc": float(roc_auc_score(y_dv, j_dv["dv_verbal"])),
                 "by_dataset": by_ds,

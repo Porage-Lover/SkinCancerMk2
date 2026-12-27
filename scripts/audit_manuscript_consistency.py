@@ -104,11 +104,24 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("ak_sens_ddi2_harm", f"{ak_s['ddi2']['equal_logit_auroc_harmonized_ak1']:.4f}"),
         ("ak_sens_tb_harm", f"{ak_s['TIER_B_EXTERNAL']['equal_logit_auroc_harmonized_ak1']:.4f}"),
         ("t1_boot_holm_ov", f"{oa['equal_logit_vs_dermfm_cluster_boot_holm_p']['OVERALL']:.4f}"),
+        ("t1_boot_holm_tb", f"{oa['equal_logit_vs_dermfm_cluster_boot_holm_p']['TIER_B_EXTERNAL']:.4f}"),
         ("m3_ta_mel_sens", f"{100*oa['melanoma_floor_isolation_sensitivity']['tier_a_only_n127']['melanoma_all_sensitivity']:.2f}%"),
         ("m3_pa_tb_spec", f"{100*oa['melanoma_floor_isolation_sensitivity']['strict_per_archive']['tier_b_specificity']:.2f}%"),
         ("v500_sv_eq_ov", f"{oa['vlm500_single_view_equal_logit_sensitivity']['OVERALL_500']['single_view_auroc']:.4f}"),
         ("v500_sv_eq_p139", f"{oa['vlm500_single_view_equal_logit_sensitivity']['PAIRED_139']['single_view_auroc']:.4f}"),
         ("qwen32b_5tok_median", "99.9993%"),
+        ("d25_dv_boot_q7", f"{oa['draft25_audits']['dualview_paired139_boot_and_nested48']['cluster_boot_holm_p']['qwen2_5_vl_7b']:.4f}"),
+        ("d25_dv_boot_mg4", f"{oa['draft25_audits']['dualview_paired139_boot_and_nested48']['cluster_boot_holm_p']['medgemma_4b_it']:.4f}"),
+        ("d25_n48_q7", f"{oa['draft25_audits']['dualview_paired139_boot_and_nested48']['nested_48_matched']['qwen2_5_vl_7b']['dual_view_auroc']:.4f}"),
+        ("d25_n48_mg4", f"{oa['draft25_audits']['dualview_paired139_boot_and_nested48']['nested_48_matched']['medgemma_4b_it']['dual_view_auroc']:.4f}"),
+        ("d25_lowdim_ddi_auc", f"{oa['draft25_audits']['lowdim_wcp_sensitivity']['logits3']['DDI']['domain_auroc']:.3f}"),
+        ("d25_lowdim_ddi2_auc", f"{oa['draft25_audits']['lowdim_wcp_sensitivity']['logits3']['DDI2']['domain_auroc']:.3f}"),
+        ("d25_lowdim_mra_sens", f"{100*oa['draft25_audits']['lowdim_wcp_sensitivity']['logits3']['MRA_MIDAS']['sensitivity']:.2f}%"),
+        ("d25_oof_temp_q32_brier", f"{oa['draft25_audits']['vlm500_oof_temp_and_platt_cal']['qwen2_5_vl_32b']['oof_temp_brier']:.4f}"),
+        ("d25_ddi_m749_masked", f"{oa['draft25_audits']['missing_metadata_m749']['ddi']['masked_mal_median']:.4f}"),
+        ("d25_bald_eq_05_spec", f"{100*oa['draft25_audits']['bald_single_archive_order_stat']['equal_logit_primary']['sweep']['0.05']['exact_Sk']['specificity']:.2f}%"),
+        ("d25_ddi_fst46_unclmp_spec", f"{100*oa['draft25_audits']['fst_iv_vi_per_archive_clamping']['ddi']['specificity']:.2f}%"),
+        ("d25_ddi_binom_p", f"{oa['draft25_audits']['ddi_per_archive_fn_binom_p']:.3f}"),
     ])
 
     # Extended Data Table 1 per-dataset raw accounting
@@ -187,15 +200,14 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("v500_gem_n120_holm", f"{hp['NESTED_120']['gemini_3_5_flash_verbal']:.4f}"),
     ])
 
-    # Dual-view paired-139 & safeguards
+    # Dual-view paired-139 & harmonized matched-749 safeguards
     dv = stats["vlm500_benchmark"]["paired_139_dualview_ablation"]["models"]
-    ab_m = stats["ablations"]["missing_metadata_masking"]["cohorts"]
-    ab_v = stats["ablations"]["vovk_exact_order_statistic"]
+    d25 = oa["draft25_audits"]
     checks.extend([
         ("dv_q7_dv", f"{dv['qwen2_5_vl_7b']['dual_view_auroc']:.4f}"),
         ("dv_mg4_dv", f"{dv['medgemma_4b_it']['dual_view_auroc']:.4f}"),
-        ("abl_ddi_masked", f"{ab_m['ddi']['masked_p_mal_malignant']['median']:.4f}"),
-        ("vovk_bald10_spec", f"{100*ab_v['bald_acral_sweep']['0.10']['exact_Sk']['specificity']:.2f}"),
+        ("abl_ddi_masked_m749", f"{d25['missing_metadata_m749']['ddi']['masked_mal_median']:.4f}"),
+        ("vovk_bald10_spec_m749", f"{100*d25['bald_single_archive_order_stat']['dermfm_zero_m749']['sweep']['0.10']['exact_Sk']['specificity']:.2f}"),
     ])
     return checks
 
@@ -290,18 +302,20 @@ def main() -> int:
             pdf_txt_norm = pdf_txt.replace("\u2212", "-").replace("–", "-")
             for tok in [
                 "0.8671", "-1.047", "0.1600", "79.77%", "94.22%", "17.65%", "95.99", "32.71",
-                "95.22", "19.92", "1.14", "0.0060", "96.64", "97.50", "89.60%", "3.58%",
-                "97.86", "0.0379", "0.0804", "0.8446", "0.8436", "0.7315", "0.6224", "0.0285",
-                "0.0220", "0.0010", "0.5127", "0.5567", "0.9382", "0.0284", "0.8636", "0.7302",
-                "99.9993%", "10,160", "8,051", "Extended Data Table 1",
+                "95.22", "19.92", "1.14", "0.0060", "0.1079", "96.64", "97.50", "89.60%", "3.58%",
+                "97.86", "0.0379", "0.0804", "0.975", "0.984", "93.79%", "0.9494", "69.23%",
+                "0.8446", "0.8436", "0.7315", "0.6224", "0.0285", "0.0220", "0.0010",
+                "0.5127", "0.5567", "0.5637", "0.0800", "0.4885", "0.4533", "0.2480",
+                "0.9382", "0.0284", "0.8636", "0.7302", "99.9993%", "10,160", "8,051",
+                "Extended Data Table 1",
             ]:
                 if tok not in pdf_txt_norm:
                     pdf_missing_tokens.append(tok)
-            if "Table 4: Extended Data Table 1" in pdf_txt_norm or "safety-guaranteed" in pdf_txt_norm.lower() or "non-Mondrian" in pdf_txt_norm:
+            if "Table 4: Extended Data Table 1" in pdf_txt_norm or "safety-guaranteed" in pdf_txt_norm.lower() or "non-Mondrian" in pdf_txt_norm or "0.1039" in pdf_txt_norm:
                 pdf_missing_tokens.append("REGRESSION_FOUND_IN_PDF")
             s_reader = pypdf.PdfReader(str(suppl_pdf_path))
             s_txt = "\n".join((p.extract_text() or "") for p in s_reader.pages)
-            for stok in ["0.8436", "0.5829", "99.9966%", "99.8393%", "61.81", "0.8965", "89.60", "3.58", "STARD-AI Checklist (30 Items)", "TRIPOD-LLM Checklist (19 Items)"]:
+            for stok in ["0.8436", "0.5829", "0.2480", "0.0192", "0.975", "0.984", "93.79", "99.9966%", "99.8393%", "61.81", "0.8965", "89.60", "3.58", "STARD-AI Checklist (30 Items)", "TRIPOD-LLM Checklist (19 Items)"]:
                 if stok not in s_txt:
                     pdf_missing_tokens.append(f"SUPPL:{stok}")
         except Exception as exc:

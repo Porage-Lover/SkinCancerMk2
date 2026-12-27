@@ -31,7 +31,7 @@ Complete item-by-item mapping of [manuscript.md](manuscript.md), [manuscript.tex
 | 21 | Model development details & OOF equal-logit selection | Results (§2.2); Methods (§4.2); Suppl. Table 2 | Complete |
 | 22 | Model specification (LoRA targets, equal-logit $T^*$, quantiles) | Methods (§4.2–4.4); Suppl. Table 3 | Complete |
 | 23a–b | Overall, per-archive & subgroup metrics, Brier/ECE, CIs, DCA | Results (§2.2–2.4); Tables 1–3; Suppl. Tables 1–3 | Complete |
-| 24 | Model updating (WCP $p_\infty$, selective-label ACI, 8-var. ablation) | Results (§2.3); Methods (§4.4); Table 2; Fig. 3 | Complete |
+| 24 | Model updating (WCP $p_\infty$ + low-dim. WCP, selective-label ACI, 8-var. ablation) | Results (§2.3); Methods (§4.4); Table 2; Suppl. Table 4; Fig. 3 | Complete |
 | 25 | Interpretation of melanoma cost, shift collapse & VLM ties | Discussion | Complete |
 | 26 | Limitations (retrospective bias, FST bins, overlap/backend bounds) | Discussion; Suppl. Table 3 | Complete |
 | 27a–c | Clinical usability, FDA PCCP implications & prospective study need | Discussion | Complete |
