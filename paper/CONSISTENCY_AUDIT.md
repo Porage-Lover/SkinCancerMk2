@@ -7,23 +7,25 @@
 | :--- | :---: | :---: | :---: |
 | Title | 12 | ≤ 18 | PASS |
 | Abstract | 149 | ≤ 150 | PASS |
-| Main Text (Intro + Results + Discussion) | 3610 | ≤ 4,000 | PASS |
-| — Introduction | 380 | — | — |
-| — Results | 2745 | — | — |
-| — Discussion | 485 | — | — |
+| Main Text (Intro + Results + Discussion) | 3957 | ≤ 4,000 | PASS |
+| — Introduction | 395 | — | — |
+| — Results | 3030 | — | — |
+| — Discussion | 532 | — | — |
 
-## 2. Automated Numeric Verification (`paper_stats_verified.json`)
-- **Checks evaluated:** 98
+## 2. Automated Numeric & Table Verification (`paper_stats_verified.json`)
+- **Checks evaluated (Main + Supplement):** 172 (118 main + 54 supplement)
 - **Numeric mismatches (`manuscript.md`):** 0
 - **Numeric mismatches (`manuscript.tex`):** 0
+- **Numeric mismatches (`supplementary.tex`):** 0
+- **Structural assertions failed:** 0 
 
 ## 3. LaTeX Safety & Prose Hygiene
-- Unescaped `%` lines in `manuscript.tex`: 0 PASS
+- Unescaped `%` lines (`manuscript.tex` & `supplementary.tex`): 0 PASS
 - Pending markers (`md/tex`): 0/0 PASS
 - Code/dropped-module leaks (`tex/md`): 0/0 
 
 ## 4. BibTeX Citation Integrity
-- Unique `\cite{}` keys: 34 | `references.bib` entries: 34 | Missing: 0 | Unused: 0 
+- Unique `\cite{}` keys: 35 | `references.bib` entries: 35 | Missing: 0 | Unused: 0 
 
 ## 5. Publication Figures, PDF & Frozen Artifacts
 - All 4 PDF+PNG figure pairs present: PASS

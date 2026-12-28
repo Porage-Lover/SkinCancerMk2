@@ -172,7 +172,7 @@ def split_conformal_5fold(
     pids: np.ndarray,
     subgroups: dict[str, np.ndarray],
     alpha_fn: float = 0.05,
-    alpha_fp: float = 0.05,
+    alpha_fp: float = 0.15,
 ) -> dict[str, Any]:
     """Fixed-model 5-fold patient-grouped label-conditional split-conformal (no tie-breaking noise)."""
     scores = np.asarray(scores, dtype=float)
@@ -338,14 +338,15 @@ def main() -> int:
     # ==========================================================================
     print("1/6 Evaluating Tier-A LoRA encoders & Zero-Shot encoders (2D) on VLM-500...", flush=True)
     eq_df = pd.read_parquet(PROC / "predictions_equal_logit_m749.parquet")[["lesion_uid", "p_mal"]].rename(columns={"p_mal": "p_eq_canonical"})
-    pool = pool.merge(eq_df, on="lesion_uid", how="left")
+    ens_df = pd.read_parquet(PROC / "predictions_ensemble.parquet")[["lesion_uid", "p_mal"]].rename(columns={"p_mal": "p_stack_true"})
+    pool = pool.merge(eq_df, on="lesion_uid", how="left").merge(ens_df, on="lesion_uid", how="left")
     p_eq = pool["p_eq_canonical"].to_numpy(float)
     p_dfm = np.clip(pool["p_mal_bin_dermfm_zero"].to_numpy(float), 1e-6, 1.0 - 1e-6)
     p_dlp = np.clip(pool["p_mal_bin_dermlip_panderm"].to_numpy(float), 1e-6, 1.0 - 1e-6)
     p_dn2 = np.clip(pool["p_mal_bin_dinov2_vitb14"].to_numpy(float), 1e-6, 1.0 - 1e-6)
     enc_map = {
         "equal_logit_primary": p_eq,
-        "val_logistic_stack": pool["p_mal"].to_numpy(float),
+        "val_logistic_stack": pool["p_stack_true"].to_numpy(float),
         "head11_rho1": pool["r_rho1_ak1"].to_numpy(float),
         "head11_rho10": pool["r_rho10_ak1"].to_numpy(float),
         "dermfm_zero_lora": p_dfm,
@@ -610,9 +611,9 @@ def main() -> int:
     # 6. Updated Conformal-Abstention Complementarity (Phase 2 Models Inside Encoder Abstention Zone)
     # ==========================================================================
     print("6/6 Running Phase 2 Conformal-Abstention Complementarity...", flush=True)
-    # Identify exact abstention zone on VLM-500 under 5-fold split-conformal for head11_rho10 & val_logistic_stack
+    # Identify exact abstention zone on VLM-500 under 5-fold split-conformal (alpha_fn=0.05, alpha_fp=0.15)
     sgkf = StratifiedGroupKFold(n_splits=5)
-    for enc_name, enc_sc in [("head11_rho10", enc_map["head11_rho10"]), ("val_logistic_stack", s_stack)]:
+    for enc_name, enc_sc in [("head11_rho10", enc_map["head11_rho10"]), ("equal_logit_primary", s_eq_prim)]:
         in1 = np.zeros(len(y_native), dtype=bool)
         in0 = np.zeros(len(y_native), dtype=bool)
         for ci, ti in sgkf.split(np.zeros(len(y_native)), y_native, groups=pids):
@@ -620,7 +621,7 @@ def main() -> int:
             sb = enc_sc[ci][y_native[ci] == 0]
             k1 = math.ceil((len(sm) + 1) * 0.95)
             q1 = 1.0 if k1 > len(sm) else float(np.sort(sm)[k1 - 1])
-            k0 = math.ceil((len(sb) + 1) * 0.95)
+            k0 = math.ceil((len(sb) + 1) * 0.85)
             q0 = 1.0 if k0 > len(sb) else float(np.sort(sb)[k0 - 1])
             in1[ti] = (1.0 - enc_sc[ti]) <= q1
             in0[ti] = enc_sc[ti] <= q0
@@ -638,9 +639,13 @@ def main() -> int:
             **{f"{t}_P1": p1_scores[t] for t in vlm_tags},
             **{f"{t}_cot": cot_scores[f"{t}_cot"] for t in dv_base_tags},
         }
-        for cname, csc in cand_scores.items():
+        cnames = list(cand_scores.keys())
+        raw_ps_adj = []
+        for cname in cnames:
+            csc = cand_scores[cname]
             auc_a, lo_a, hi_a = cluster_boot_ci(y_native[abst_m], csc[abst_m], pids[abst_m], n_boot=1000)
-            # Also test 50/50 rank-averaged blend inside abstention zone
+            dp_a = paired_delong_p(y_native[abst_m], csc[abst_m], enc_sc[abst_m])
+            raw_ps_adj.append(dp_a)
             r_enc = pd.Series(enc_sc[abst_m]).rank(pct=True).to_numpy()
             r_cand = pd.Series(csc[abst_m]).rank(pct=True).to_numpy()
             blend_auc = float(roc_auc_score(y_native[abst_m], 0.5 * r_enc + 0.5 * r_cand))
@@ -648,9 +653,12 @@ def main() -> int:
                 "auroc": auc_a,
                 "ci": [lo_a, hi_a],
                 "delta_vs_encoder": float(auc_a - comp["encoder_auroc"]),
-                "delong_p_vs_encoder": paired_delong_p(y_native[abst_m], csc[abst_m], enc_sc[abst_m]),
+                "delong_p_vs_encoder": dp_a,
                 "rank_blend_auroc": blend_auc,
             }
+        adj_ps_all = holm_adjust(raw_ps_adj)
+        for cname, hp_a in zip(cnames, adj_ps_all):
+            comp["adjudicators"][cname]["delong_holm_p_vs_encoder"] = hp_a
         results["abstention_complementarity_phase2"][enc_name] = comp
 
     # Save standalone + merge into paper_stats_verified.json

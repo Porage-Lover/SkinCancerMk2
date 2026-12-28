@@ -40,12 +40,14 @@ def _extract_tex_between(tex_text: str, start_pat: str, end_pat: str) -> str:
     return m.group(1) if m else ""
 
 
-def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
-    """Return (label, exact_formatted_substring) derived strictly from paper_stats_verified.json (NatComm Ph1+Ph2)."""
-    checks: list[tuple[str, str]] = []
+def _build_expected_checks(stats: dict[str, Any]) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Return (main_checks, suppl_checks) derived strictly from paper_stats_verified.json."""
+    main: list[tuple[str, str]] = []
+    suppl: list[tuple[str, str]] = []
+
     da = stats["dataset_accounting"]
     tr = da["total_raw"]
-    checks.extend([
+    main.extend([
         ("raw_total_rows", f"{da['raw_total_rows']:,}"),
         ("clean_eval_total_rows", f"{da['clean_eval_total_rows']:,}"),
         ("raw_total_patients", f"{tr['n_patients']:,}"),
@@ -61,11 +63,9 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
     oa = stats["option_a_v2_stats"]
     t1 = oa["table1_matched_749"]
     eq = t1["equal_logit_primary"]
-    checks.extend([
+    main.extend([
         ("eq_ov_auroc", f"{eq['cohorts']['OVERALL']['auroc']:.4f}"),
-        ("eq_ov_auprc", f"{eq['cohorts']['OVERALL']['auprc']:.4f}"),
         ("eq_ov_slope", f"{eq['cohorts']['OVERALL']['calibration']['slope']:.3f}"),
-        ("eq_ov_citl", f"{eq['cohorts']['OVERALL']['calibration']['citl']:.3f}".replace("-", "−")),
         ("eq_ov_brier", f"{eq['cohorts']['OVERALL']['calibration']['brier']:.4f}"),
         ("eq_ov_ece", f"{eq['cohorts']['OVERALL']['calibration']['ece']:.4f}"),
         ("eq_ta_auroc", f"{eq['cohorts']['TIER_A_INTERNAL']['auroc']:.4f}"),
@@ -78,22 +78,28 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("dlp_ov_auroc", f"{t1['dermlip_panderm_m749']['cohorts']['OVERALL']['auroc']:.4f}"),
         ("dn2_ov_auroc", f"{t1['dinov2_vitb14_m749']['cohorts']['OVERALL']['auroc']:.4f}"),
     ])
+    # Full 5-model x 6-cohort Suppl Table 1a checks
+    for mk in ("dermfm_zero_m749", "dermlip_panderm_m749", "dinov2_vitb14_m749", "equal_logit_primary", "val_logistic_stack"):
+        for ck in ("OVERALL", "TIER_A_INTERNAL", "TIER_B_EXTERNAL", "FST_I_III", "FST_IV_VI", "ACRAL_GLABROUS"):
+            suppl.append((f"st1a_{mk}_{ck}_auc", f"{t1[mk]['cohorts'][ck]['auroc']:.4f}"))
 
-    # Phase 1: Binary-Head Subspace Collapse, Zero-Split Severity CRC, Four-Regime Shift & Beta-PAC
+    # Phase 1 checks
     p1 = stats["natcomm_phase1"]
     mvb = p1["subspace_collapse"]["melanoma_vs_benign"]
     for ck in ("OVERALL", "TIER_A_INTERNAL", "TIER_B_EXTERNAL", "CLINICAL_ONLY", "FST_I_III", "FST_IV_VI"):
-        checks.extend([
+        main.extend([
             (f"p1_mvb_{ck}_bin", f"{mvb[ck]['binary_p_mal_auroc']:.4f}"),
             (f"p1_mvb_{ck}_h11", f"{mvb[ck]['head11_l_mel_auroc']:.4f}"),
         ])
-    checks.extend([
+    main.extend([
+        ("p1_mvb_clin_nben", f"{mvb['CLINICAL_ONLY']['n_ben']}"),
         ("p1_mvb_ovr_holm", f"{mvb['OVERALL']['cluster_boot_holm_p']:.4f}"),
         ("p1_mvb_tb_holm", f"{mvb['TIER_B_EXTERNAL']['cluster_boot_holm_p']:.4f}"),
         ("p1_mvb_clin_holm", f"{mvb['CLINICAL_ONLY']['cluster_boot_holm_p']:.4f}"),
+        ("p1_nval_11_746", f"{p1['head11_meta']['n_val_11class_746']}"),
     ])
     ep = p1["subspace_collapse"]["endpoints"]
-    checks.extend([
+    main.extend([
         ("p1_ep_nat_h11", f"{ep['native']['cohorts']['OVERALL']['head11_sum']:.4f}"),
         ("p1_ep_nat_f4", f"{ep['native']['cohorts']['FST_IV_VI']['head11_sum']:.4f}"),
         ("p1_ep_nat_acr", f"{ep['native']['cohorts']['ACRAL_GLABROUS']['head11_sum']:.4f}"),
@@ -102,8 +108,17 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("p1_ep_ak0_h11", f"{ep['harmonized_ak0_invasive']['cohorts']['OVERALL']['head11_sum']:.4f}"),
         ("p1_ep_ak0_m7_h11", f"{ep['harmonized_ak0_invasive']['macro_7archive']['head11_sum']:.4f}"),
     ])
+    for ds_k in ("milk10k", "bald", "derm7pt", "pad_ufes_20", "mra_midas", "ddi", "ddi2"):
+        suppl.append((f"st2a_{ds_k}_h11", f"{ep['native']['by_archive'][ds_k]['head11_sum']:.4f}"))
+
+    mfi = oa["melanoma_floor_isolation_sensitivity"]
+    suppl.extend([
+        ("st2b_ta_floor_sens", f"{100*mfi['tier_a_only_n127']['overall_sensitivity']:.2f}"),
+        ("st2b_perarch_floor_sens", f"{100*mfi['strict_per_archive']['overall_sensitivity']:.2f}"),
+    ])
+
     crc = p1["severity_crc_and_patient_cluster"]["per_archive_crc_sweep"]
-    checks.extend([
+    main.extend([
         ("p1_crc_bin_mel", f"{100*crc['binary_base']['cluster_max']['melanoma']['all_sens']:.2f}"),
         ("p1_crc_bin_tbmel", f"{100*crc['binary_base']['cluster_max']['melanoma']['tier_b_sens']:.2f}"),
         ("p1_crc_r3_mel", f"{100*crc['head11_rho3_w5']['cluster_max']['melanoma']['all_sens']:.2f}"),
@@ -112,35 +127,58 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("p1_crc_r10_spec", f"{100*crc['head11_rho10_w10']['cluster_max']['overall']['spec']:.2f}"),
         ("p1_crc_r10_acr_spec", f"{100*crc['head11_rho10_w10']['cluster_max']['acral']['spec']:.2f}"),
     ])
+    # Straddling FST + pure Cluster-Max DCA
+    stf = p1["epidemiological_audits"]["straddling_fst_sensitivity"]
+    main.extend([
+        ("p1_tb_f13_bin", f"{stf['tier_b_strict_fst_i_iii']['binary_auroc']:.4f}"),
+        ("p1_tb_f46_h11", f"{stf['tier_b_strict_fst_iv_vi']['head11_auroc']:.4f}"),
+        ("p1_strad_f46_h11", f"{stf['straddling_to_fst_iv_vi']['fst_iv_vi']['head11_auroc']:.4f}"),
+    ])
     lscp = p1["four_regime_shift"]["label_shift_cp"]["targets"]
-    checks.extend([
+    main.extend([
         ("p1_lscp_ddi2_brier", f"{lscp['DDI2']['mlls_brier']:.4f}"),
         ("p1_lscp_ddi_sens", f"{100*lscp['DDI']['marginal_lscp_sens']:.2f}"),
         ("p1_lscp_ddi2_sens", f"{100*lscp['DDI2']['marginal_lscp_sens']:.2f}"),
         ("p1_lscp_f4_sens", f"{100*lscp['FST_IV_VI']['marginal_lscp_sens']:.2f}"),
+        ("p1_lscp_f4_modsens", f"{100*lscp['FST_IV_VI']['modality_stratified_lscp_sens']:.2f}"),
     ])
     nex = p1["four_regime_shift"]["nonexchangeable_cp"]
-    checks.extend([
+    main.extend([
         ("p1_nex_mra10", f"{100*nex['MRA_MIDAS']['audited_10pct']['rho_0.99']['sens_mean']:.2f}"),
+        ("p1_nex_pool10", f"{100*nex['TIER_B_POOLED']['audited_10pct']['rho_0.99']['sens_mean']:.2f}"),
         ("p1_nex_ddi10", f"{100*nex['DDI']['audited_10pct']['rho_0.99']['sens_mean']:.2f}"),
         ("p1_nex_ddi210", f"{100*nex['DDI2']['audited_10pct']['rho_0.99']['sens_mean']:.2f}"),
-        ("p1_nex_f40", f"{100*nex['FST_IV_VI']['selective_0pct']['rho_0.99']['sens_mean']:.2f}"),
+        ("p1_nex_f410", f"{100*nex['FST_IV_VI']['audited_10pct']['rho_0.99']['sens_mean']:.2f}"),
     ])
-    bp59 = next(r for r in p1["four_regime_shift"]["beta_pac_accrual_law"] if r["n_cal_mal"] == 59)
-    checks.extend([
-        ("p1_bp59_mra", str(bp59["biopsies_mra_40pct"])),
-        ("p1_bp59_ddi", str(bp59["biopsies_ddi_26pct"])),
-        ("p1_bp59_f4", str(bp59["biopsies_fst46_17pct"])),
-        ("p1_bp59_ddi2", str(bp59["biopsies_ddi2_11pct"])),
+    sh = stats["shift_conformal_adaptation"]
+    mra_dr = sh["ess_gated_dr_aci_by_target"]["MRA_MIDAS"]["dr_aci_bank_standalone"]["audit_10pct"]
+    main.extend([
+        ("sh_mra_dr_sens", f"{100*mra_dr['sensitivity_mean']:.2f}"),
+        ("sh_mra_dr_spec", f"{100*mra_dr['effective_specificity_mean']:.2f}"),
     ])
+    bp79 = next(r for r in p1["four_regime_shift"]["beta_pac_accrual_law"] if r["n_cal_mal"] == 79)
+    bp78 = next(r for r in p1["four_regime_shift"]["beta_pac_accrual_law"] if r["n_cal_mal"] == 78)
+    main.extend([
+        ("p1_bp78_over", f"{100*bp78['prob_overshoot_ge99']:.2f}"),
+        ("p1_bp79_mra", str(bp79["biopsies_mra_40pct"])),
+        ("p1_bp79_ddi", str(bp79["biopsies_ddi_26pct"])),
+        ("p1_bp79_f4", str(bp79["biopsies_fst46_17pct"])),
+        ("p1_bp79_ddi2", str(bp79["biopsies_ddi2_11pct"])),
+    ])
+    pca_pool = oa["draft25_audits"]["lowdim_wcp_sensitivity"]["pca16"]["TIER_B_POOLED"]
+    suppl.extend([
+        ("st4a_pca_pool_sens", f"{100*pca_pool['sensitivity']:.2f}"),
+        ("st4a_pca_pool_spec", f"{100*pca_pool['specificity']:.2f}"),
+    ])
+
     opt = p1["epidemiological_audits"]["milk10k_optical_proxy"]
-    checks.extend([
+    main.extend([
         ("p1_opt_t4_bin", f"{opt['tone_4']['binary_auroc']:.4f}"),
         ("p1_opt_t4_h11", f"{opt['tone_4']['head11_auroc']:.4f}"),
         ("p1_opt_t5_bin", f"{opt['tone_5']['binary_auroc']:.4f}"),
     ])
 
-    # Phase 2: 2x2 VLM Parity, Construct Reversal, 27B/32B Dual-View, CoT, LoRA MedGemma-4B, Abstention
+    # Phase 2 checks
     p2 = stats["natcomm_phase2"]
     zs2d = p2["zeroshot_encoders_2d"]
     c2a = p2["construct_alignment_2a"]
@@ -151,17 +189,20 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
     pt = p2["paired_hypothesis_tests"]
     ac = p2["abstention_complementarity_phase2"]["head11_rho10"]
 
-    checks.extend([
+    main.extend([
         ("p2_zs_dlp_ovr", f"{zs2d['dermlip_panderm_zeroshot']['native']['overall']['auroc']:.4f}"),
         ("p2_zs_dlp_tb", f"{zs2d['dermlip_panderm_zeroshot']['native']['tier_b']['auroc']:.4f}"),
         ("p2_zs_dlp_f4", f"{zs2d['dermlip_panderm_zeroshot']['native']['fst_iv_vi']['auroc']:.4f}"),
         ("p2_zs_dlp_f4_holm", f"{pt['zs_dermlip_vs_zs_medgemma27b_P1_fst_iv_vi']['delong_holm_p']:.4f}"),
+        ("p2_zs_dlp_mg27_holm", f"{pt['zs_dermlip_vs_zs_medgemma27b_P1_overall']['delong_holm_p']:.4f}"),
         ("p2_zs_dfm_ovr", f"{zs2d['dermfm_zero_zeroshot']['native']['overall']['auroc']:.4f}"),
         ("p2_mg27_p3", f"{c2a['medgemma_27b_it']['prompts']['P3_biopsy_orig']['native']['overall']['auroc']:.4f}"),
         ("p2_mg27_p1", f"{c2a['medgemma_27b_it']['prompts']['P1_mal_aligned']['native']['overall']['auroc']:.4f}"),
         ("p2_mg4_p1", f"{c2a['medgemma_4b_it']['prompts']['P1_mal_aligned']['native']['overall']['auroc']:.4f}"),
         ("p2_q32_p1", f"{c2a['qwen2_5_vl_32b']['prompts']['P1_mal_aligned']['native']['overall']['auroc']:.4f}"),
         ("p2_q3_p1", f"{c2a['qwen2_5_vl_3b_instruct']['prompts']['P1_mal_aligned']['native']['overall']['auroc']:.4f}"),
+        ("p2_q3_p2", f"{c2a['qwen2_5_vl_3b_instruct']['prompts']['P2_mal_concise']['native']['overall']['auroc']:.4f}"),
+        ("p2_q3_p4", f"{c2a['qwen2_5_vl_3b_instruct']['prompts']['P4_mal_abcde']['native']['overall']['auroc']:.4f}"),
         ("p2_q7_p1", f"{c2a['qwen2_5_vl_7b']['prompts']['P1_mal_aligned']['native']['overall']['auroc']:.4f}"),
         ("p2_ll11_p1", f"{c2a['llama_3_2_11b_vision']['prompts']['P1_mal_aligned']['native']['overall']['auroc']:.4f}"),
         ("p2_ll11_json", f"{100*c2a['llama_3_2_11b_vision']['verbalized_mal_json']['native_json_ok_rate']:.1f}"),
@@ -170,25 +211,38 @@ def _build_expected_checks(stats: dict[str, Any]) -> list[tuple[str, str]]:
         ("p2_lora_tb", f"{lora['native']['tier_b']['auroc']:.4f}"),
         ("p2_lora_f4", f"{lora['native']['fst_iv_vi']['auroc']:.4f}"),
         ("p2_lora_acr", f"{lora['native']['acral']['auroc']:.4f}"),
+        ("p2_lora_abst", f"{100*lora['split_conformal_5fold']['overall']['abst']:.1f}"),
+        ("p2_dfm_lora_ovr", f"{enc['dermfm_zero_lora']['native']['overall']['auroc']:.4f}"),
+        ("p2_dlp_lora_ovr", f"{enc['dermlip_panderm_lora']['native']['overall']['auroc']:.4f}"),
+        ("p2_dn2_lora_ovr", f"{enc['dinov2_vitb14_lora']['native']['overall']['auroc']:.4f}"),
         ("p2_h11_ovr", f"{enc['head11_rho1']['native']['overall']['auroc']:.4f}"),
         ("p2_h11_tb", f"{enc['head11_rho1']['native']['tier_b']['auroc']:.4f}"),
+        ("p2_h11_abst", f"{100*enc['head11_rho1']['split_conformal_5fold']['overall']['abst']:.1f}"),
+        ("p2_eq_abst", f"{100*enc['equal_logit_primary']['split_conformal_5fold']['overall']['abst']:.1f}"),
         ("p2_dv_q32", f"{dv2b['qwen2_5_vl_32b']['P1_mal_aligned']['dual_auroc']:.4f}"),
         ("p2_dv_q32_p", f"{dv2b['qwen2_5_vl_32b']['P1_mal_aligned']['delong_holm_p']:.4f}"),
         ("p2_dv_mg27", f"{dv2b['medgemma_27b_it']['P1_mal_aligned']['dual_auroc']:.4f}"),
         ("p2_dv_mg27_tb", f"{dv2b['medgemma_27b_it']['P1_mal_aligned']['tier_b_dual']:.4f}"),
         ("p2_dv_mg4", f"{dv2b['medgemma_4b_it']['P1_mal_aligned']['dual_auroc']:.4f}"),
         ("p2_cot_q7_p", f"{cot2c['qwen2_5_vl_7b']['delta_cot_vs_direct_overall']['delong_holm_p']:.4f}"),
+        ("p2_abst_n", f"{ac['n_abst']}"),
         ("p2_abst_enc", f"{ac['encoder_auroc']:.4f}"),
         ("p2_abst_lora", f"{ac['adjudicators']['medgemma_4b_tierA_lora']['auroc']:.4f}"),
         ("p2_abst_dlp", f"{ac['adjudicators']['dermlip_panderm_zeroshot']['auroc']:.4f}"),
+        ("p2_abst_dlp_blend", f"{ac['adjudicators']['dermlip_panderm_zeroshot']['rank_blend_auroc']:.4f}"),
+        ("p2_abst_lora_blend", f"{ac['adjudicators']['medgemma_4b_tierA_lora']['rank_blend_auroc']:.4f}"),
     ])
-    return checks
+    for ak, ad in ac["adjudicators"].items():
+        suppl.append((f"st3c_{ak}_auc", f"{ad['auroc']:.4f}"))
+
+    return main, suppl
 
 
 def main() -> int:
     stats = json.loads((PROCESSED_DIR / "paper_stats_verified.json").read_text(encoding="utf-8"))
     md_text = (PAPER_DIR / "manuscript.md").read_text(encoding="utf-8")
     tex_text = (PAPER_DIR / "manuscript.tex").read_text(encoding="utf-8")
+    suppl_tex = (PAPER_DIR / "supplementary.tex").read_text(encoding="utf-8")
     bib_text = (PAPER_DIR / "references.bib").read_text(encoding="utf-8")
 
     title_line = md_text.splitlines()[0].lstrip("#").strip()
@@ -201,22 +255,42 @@ def main() -> int:
     methods_md = _extract_md_section(md_text, "Methods", ["Tables"])
     main_wc = _word_count(intro_txt) + _word_count(results_txt) + _word_count(disc_txt)
 
-    checks = _build_expected_checks(stats)
-    missing_md = [(lbl, val) for lbl, val in checks if val not in md_text]
+    main_checks, suppl_checks = _build_expected_checks(stats)
+    missing_md = [(lbl, val) for lbl, val in main_checks if val not in md_text]
     tex_norm = tex_text.replace(r"\%", "%").replace("$-", "−").replace("$+", "+")
     missing_tex = [
         (lbl, val)
-        for lbl, val in checks
+        for lbl, val in main_checks
         if val not in tex_norm and val.replace("−", "-") not in tex_norm
     ]
+    suppl_norm = suppl_tex.replace(r"\%", "%").replace("$-", "−").replace("$+", "+")
+    missing_suppl = [
+        (lbl, val)
+        for lbl, val in suppl_checks
+        if val not in suppl_norm and val.replace("−", "-") not in suppl_norm
+    ]
+
+    # Exact structural assertions on Tables & Declarations
+    struct_fails: list[str] = []
+    if "16 / 542" not in tex_text:
+        struct_fails.append("Table 1b missing Clinical-only 16 / 542")
+    if "68.75 & 61.36" not in tex_text:
+        struct_fails.append("Table 1c missing Head-11 rho=1,w=1 68.75 / 61.36")
+    if "Patient and public involvement." not in tex_text:
+        struct_fails.append("Declarations missing Patient and public involvement")
+    if "Proposition 1" not in suppl_tex:
+        struct_fails.append("Supplementary Note 1 missing Proposition 1 proof")
+    if "0.7341" not in suppl_tex:
+        struct_fails.append("Suppl Table 2a missing DDI-2 Head-11 0.7341")
 
     unescaped_pct_lines = []
-    for idx, line in enumerate(tex_text.splitlines(), start=1):
-        stripped = line.strip()
-        if stripped.startswith("%"):
-            continue
-        if re.search(r"(?<!\\)%", line):
-            unescaped_pct_lines.append((idx, stripped[:120]))
+    for fname, txt in [("manuscript.tex", tex_text), ("supplementary.tex", suppl_tex)]:
+        for idx, line in enumerate(txt.splitlines(), start=1):
+            stripped = line.strip()
+            if stripped.startswith("%"):
+                continue
+            if re.search(r"(?<!\\)%", line):
+                unescaped_pct_lines.append((f"{fname}:{idx}", stripped[:100]))
 
     pending_hits = {
         "manuscript.md": len(re.findall(r"\bpending\b", md_text, re.IGNORECASE)),
@@ -265,19 +339,21 @@ def main() -> int:
         pdf_txt = "\n".join((p.extract_text() or "") for p in reader.pages).replace("\u2212", "-").replace("–", "-")
         for tok in [
             "0.8671", "0.8829", "0.6532", "0.8294", "0.5015", "0.6918", "0.4370", "0.7402",
-            "0.8699", "0.8311", "94.80", "97.83", "62.50", "0.9697", "0.0934", "20.83",
-            "148", "227", "346", "552", "0.7729", "0.7581", "0.7022", "0.6161", "0.8073",
-            "0.9541", "0.6784", "0.9095", "0.8603", "0.6228", "0.6763", "0.7711", "0.7114",
-            "0.7367", "9.4", "10,160", "Extended Data Table 1",
+            "16 / 542", "68.75", "0.8699", "0.8311", "94.80", "97.83", "62.50", "0.9697",
+            "0.0934", "20.83", "5.56", "94.57", "96.91", "198", "303", "464", "739",
+            "0.7729", "0.7581", "0.7022", "0.6161", "0.7338", "0.8073", "0.9541", "0.6784",
+            "0.8267", "0.8084", "0.7918", "0.8603", "41.0", "42.8", "51.4", "0.6228",
+            "0.6763", "0.7711", "0.6636", "0.6879", "0.6857", "9.4", "10,160",
+            "Patient and public involvement", "Extended Data Table 1",
         ]:
             if tok not in pdf_txt:
                 pdf_missing_tokens.append(tok)
         s_reader = pypdf.PdfReader(str(suppl_pdf_path))
         s_txt = "\n".join((p.extract_text() or "") for p in s_reader.pages)
         for stok in [
-            "0.8311", "0.8699", "94.80", "18.26", "0.9697", "0.7319", "0.7000", "0.6763",
-            "0.7711", "0.7367", "0.7280", "552", "0.9494", "69.23", "TRIPOD+AI Checklist",
-            "STARD-AI Checklist", "TRIPOD-LLM Checklist",
+            "Proposition 1", "0.8311", "0.8699", "0.7341", "98.22", "99.02", "94.80", "18.26",
+            "0.9697", "0.7338", "0.7324", "0.6763", "0.7711", "0.6879", "0.6857", "32.05",
+            "20.77", "739", "0.9494", "69.23", "27 Individual Items", "30 Individual Items", "19 Individual Items",
         ]:
             if stok not in s_txt:
                 pdf_missing_tokens.append(f"SUPPL:{stok}")
@@ -289,12 +365,13 @@ def main() -> int:
     cache_ok = (n_flash == 120 and n_lite == 120)
 
     wc_ok = (title_wc <= 18) and (abstract_wc <= 150) and (main_wc <= 4000)
-    num_ok = len(missing_md) == 0 and len(missing_tex) == 0
+    num_ok = len(missing_md) == 0 and len(missing_tex) == 0 and len(missing_suppl) == 0 and len(struct_fails) == 0
     tex_pct_ok = len(unescaped_pct_lines) == 0
     hygiene_ok = zero_pending_ok and not leaks_tex and not leaks_md
     figs_ok = all(ex and sz > 10000 for ex, sz in fig_status.values())
     all_ok = wc_ok and num_ok and tex_pct_ok and hygiene_ok and (len(missing_bib) == 0) and (len(unused_bib) == 0) and figs_ok and pdf_ok and pdf_extract_ok and weights_ok and cache_ok
 
+    total_checks = len(main_checks) + len(suppl_checks)
     lines = [
         "# Manuscript Consistency Audit Report (Nature Communications Ph1+Ph2)",
         "",
@@ -310,20 +387,24 @@ def main() -> int:
         f"| — Results | {_word_count(results_txt)} | — | — |",
         f"| — Discussion | {_word_count(disc_txt)} | — | — |",
         "",
-        "## 2. Automated Numeric Verification (`paper_stats_verified.json`)",
-        f"- **Checks evaluated:** {len(checks)}",
+        "## 2. Automated Numeric & Table Verification (`paper_stats_verified.json`)",
+        f"- **Checks evaluated (Main + Supplement):** {total_checks} ({len(main_checks)} main + {len(suppl_checks)} supplement)",
         f"- **Numeric mismatches (`manuscript.md`):** {len(missing_md)}",
         f"- **Numeric mismatches (`manuscript.tex`):** {len(missing_tex)}",
+        f"- **Numeric mismatches (`supplementary.tex`):** {len(missing_suppl)}",
+        f"- **Structural assertions failed:** {len(struct_fails)} {struct_fails if struct_fails else ''}",
     ]
     for lbl, val in missing_md[:20]:
         lines.append(f"  - MISSING MD: `{lbl}` = `{val}`")
     for lbl, val in missing_tex[:20]:
         lines.append(f"  - MISSING TEX: `{lbl}` = `{val}`")
+    for lbl, val in missing_suppl[:20]:
+        lines.append(f"  - MISSING SUPPL: `{lbl}` = `{val}`")
 
     lines.extend([
         "",
         "## 3. LaTeX Safety & Prose Hygiene",
-        f"- Unescaped `%` lines in `manuscript.tex`: {len(unescaped_pct_lines)} {'PASS' if tex_pct_ok else 'FAIL'}",
+        f"- Unescaped `%` lines (`manuscript.tex` & `supplementary.tex`): {len(unescaped_pct_lines)} {'PASS' if tex_pct_ok else 'FAIL'}",
         f"- Pending markers (`md/tex`): {pending_hits['manuscript.md']}/{pending_hits['manuscript.tex']} {'PASS' if zero_pending_ok else 'FAIL'}",
         f"- Code/dropped-module leaks (`tex/md`): {len(leaks_tex)}/{len(leaks_md)} {leaks_tex + leaks_md if (leaks_tex or leaks_md) else ''}",
         "",

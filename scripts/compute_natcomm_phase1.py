@@ -84,28 +84,17 @@ def _extract_head11_all() -> tuple[pd.DataFrame, dict[str, Any]]:
 
     # Overlap-free biopsy-proven internal validation mask (746 overlap-free + 749 full check)
     stats_prev = json.loads((PROCESSED / "paper_stats_verified.json").read_text(encoding="utf-8"))
-    overlap_stems = set(stats_prev["dataset_accounting"].get("overlap_stems_sample", []))
-    # Load full 401 overlap stems directly from master_index or overlap file
-    ov_path = ROOT / "data" / "raw" / "dermfm_zero_overlap_401.txt"
-    if ov_path.exists():
-        overlap_stems = {ln.strip() for ln in ov_path.read_text().splitlines() if ln.strip()}
-    else:
-        # Derive from master_index_clean_eval vs raw or check known 3 val overlap rows
-        mi_raw = pd.read_parquet(PROCESSED / "master_index.parquet")
-        mi_clean = pd.read_parquet(PROCESSED / "master_index_clean_eval.parquet")
-        overlap_stems = set()
-        if "is_pretraining_overlap" in mi_raw.columns:
-            overlap_stems = set(mi_raw.loc[mi_raw["is_pretraining_overlap"] == True, "lesion_uid"].astype(str))  # noqa: E712
+    val_overlap_uids = {"milk10k::IL_6511492", "milk10k::IL_9184351", "milk10k::IL_9554628"}
+    ov_json = PROCESSED / "dermfm_pretraining_overlaps.json"
+    if ov_json.exists():
+        val_overlap_uids |= set(json.loads(ov_json.read_text(encoding="utf-8")).get("flagged_eval_lesion_uids", []))
 
     val_mask_749 = (
         (base_df["split"] == "val")
         & (base_df["biopsy_proven"] == True)  # noqa: E712
         & (base_df["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")
     )
-    if "is_pretraining_overlap" in base_df.columns:
-        val_mask_746 = val_mask_749 & (~base_df["is_pretraining_overlap"].fillna(False).astype(bool))
-    else:
-        val_mask_746 = val_mask_749 & (~base_df["lesion_uid"].astype(str).isin(overlap_stems))
+    val_mask_746 = val_mask_749 & (~base_df["lesion_uid"].astype(str).isin(val_overlap_uids))
 
     dx_to_idx = {c.value: i for i, c in enumerate(DX11_ORDER)}
     y11_all = base_df["dx_11class"].map(dx_to_idx).fillna(-1).astype(int).to_numpy()
@@ -617,6 +606,36 @@ def _eval_four_regime_shift(df: pd.DataFrame) -> dict[str, Any]:
         miss_lc_ls = int(((yt == 1) & ((1.0 - p_ls_tgt) > q1_lc_ls)).sum())
         miss_lc_raw = int(((yt == 1) & ((1.0 - pt) > q1_lc_raw)).sum())
 
+        # Modality-stratified Label-Shift CP check (harmonizing modality matching with WCP/ACI/NexCP)
+        t_mods = tdf["modality"].astype(str).to_numpy()
+        s_mods = src_cal["modality"].astype(str).to_numpy()
+        ms_cov = np.zeros(len(tdf), dtype=bool)
+        ms_disch = np.zeros(len(tdf), dtype=bool)
+        for mod_val in np.unique(t_mods):
+            tm = t_mods == mod_val
+            sm = s_mods == mod_val
+            if sm.sum() < 20 or len(np.unique(src_y[sm])) < 2:
+                sm = np.ones(len(src_cal), dtype=bool)
+            pi_s_m = float(src_y[sm].mean())
+            p_s_m = src_p[sm]
+            y_s_m = src_y[sm]
+            pi_h_m, p_ls_t_m = _mlls_em_prior(pt[tm], pi_s_m)
+            num_sm = np.clip(p_s_m, 1e-6, 1 - 1e-6) * (pi_h_m / pi_s_m)
+            den_sm = num_sm + (1.0 - np.clip(p_s_m, 1e-6, 1 - 1e-6)) * ((1.0 - pi_h_m) / (1.0 - pi_s_m))
+            p_ls_s_m = num_sm / np.clip(den_sm, 1e-12, None)
+            w1_m = pi_h_m / pi_s_m
+            w0_m = (1.0 - pi_h_m) / (1.0 - pi_s_m)
+            s_cal_m = np.where(y_s_m == 1, 1.0 - p_ls_s_m, p_ls_s_m)
+            w_cal_m = np.where(y_s_m == 1, w1_m, w0_m)
+            qm1 = weighted_conformal_quantile(s_cal_m, w_cal_m, w1_m, alpha=0.05)
+            qm0 = weighted_conformal_quantile(s_cal_m, w_cal_m, w0_m, alpha=0.05)
+            in1_m = (1.0 - p_ls_t_m) <= qm1
+            in0_m = p_ls_t_m <= qm0
+            ms_cov[tm] = np.where(yt[tm] == 1, in1_m, in0_m)
+            ms_disch[tm] = in0_m & (~in1_m)
+        ms_fn = int(((yt == 1) & ms_disch).sum())
+        ms_tn = int(((yt == 0) & ms_disch).sum())
+
         lscp_out["targets"][tname] = {
             "n": int(len(tdf)),
             "pi_true": float(yt.mean()),
@@ -632,13 +651,33 @@ def _eval_four_regime_shift(df: pd.DataFrame) -> dict[str, Any]:
             "marginal_lscp_mel_sens": float(1.0 - mel_fn / max(1, int(is_mel.sum()))) if is_mel.sum() > 0 else None,
             "marginal_lscp_fst46_sens": float(1.0 - f46_fn / max(1, int(f46_m.sum()))) if f46_m.sum() > 0 else None,
             "label_cond_lscp_exact_diff_fn": int(miss_lc_ls - miss_lc_raw),
+            "modality_stratified_lscp_coverage": float(ms_cov.mean()),
+            "modality_stratified_lscp_sens": float(1.0 - ms_fn / max(1, int((yt == 1).sum()))),
+            "modality_stratified_lscp_spec": float(ms_tn / max(1, int((yt == 0).sum()))),
         }
 
-    # 2. Nonexchangeable CP (Barber et al., Annals of Statistics 2023) — exponential decay weights on streaming target
+    # 2. Nonexchangeable CP (Barber et al., Annals of Statistics 2023) — HARMONIZED Mondrian stratification
+    #    matching Zero-Shot / WCP / ACI (fst_stratified_dermoscopy_enabled=False)!
+    base_cal = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=False)
+    base_cal.fit(
+        src_p,
+        src_y,
+        [Modality(str(x)) for x in src_cal["modality"]],
+        [AnatomicalDomain(str(x)) for x in src_cal["anatomical_domain"]],
+        _fst_list(src_cal),
+    )
+    # Build per-stratum source malignant nonconformity arrays matching MondrianConformalCalibrator's exact stratum lookup
+    src_strata_list = [
+        build_conformal_stratum_key(Modality(str(m)), AnatomicalDomain(str(d)), f, fst_stratified_dermoscopy_enabled=False)
+        for m, d, f in zip(src_cal["modality"], src_cal["anatomical_domain"], _fst_list(src_cal))
+    ]
+    src_m_by_stratum: dict[str, list[float]] = {}
+    for sk, pv_s, yv_s in zip(src_strata_list, src_p, src_y):
+        if int(yv_s) == 1:
+            src_m_by_stratum.setdefault(sk, []).append(float(1.0 - pv_s))
+    src_m_global = [float(1.0 - pv_s) for pv_s, yv_s in zip(src_p, src_y) if int(yv_s) == 1]
+
     nexcp_out: dict[str, Any] = {}
-    s_src_m = 1.0 - src_p[src_y == 1]
-    s_src_b = src_p[src_y == 0]
-    q0_fixed = _vovk_q(s_src_b, 0.15)
     for tname, tdf in [
         ("MRA_MIDAS", tb_all[tb_all["source_dataset"] == "mra_midas"]),
         ("TIER_B_POOLED", tb_all),
@@ -650,67 +689,86 @@ def _eval_four_regime_shift(df: pd.DataFrame) -> dict[str, Any]:
         pat_to_idx = {p: np.where(tdf["patient_uid"].astype(str).to_numpy() == p)[0] for p in pats}
         yt_arr = tdf["y_native"].to_numpy(int)
         pt_arr = tdf["p_mal"].to_numpy(float)
+        mod_arr = [Modality(str(x)) for x in tdf["modality"]]
+        dom_arr = [AnatomicalDomain(str(x)) for x in tdf["anatomical_domain"]]
+        fst_arr = _fst_list(tdf)
+        sk_arr = [
+            build_conformal_stratum_key(m, d, f, fst_stratified_dermoscopy_enabled=False)
+            for m, d, f in zip(mod_arr, dom_arr, fst_arr)
+        ]
+        # Precompute Mondrian q0 per lesion (exact same fallback hierarchy as Zero-Shot/WCP/ACI)
+        q0_arr = np.asarray(
+            [float(base_cal.predict(0.5, m, d, f).q_hat_benign) for m, d, f in zip(mod_arr, dom_arr, fst_arr)],
+            dtype=float,
+        )
         nexcp_out[tname] = {}
         for regime, pi_aud in [("selective_0pct", 0.0), ("audited_10pct", 0.10)]:
             nexcp_out[tname][regime] = {}
             for rho_dec in (0.99, 0.995):
-                sens_runs, spec_runs, frz_runs = [], [], []
+                sens_runs, spec_runs, frz_runs, aud_runs = [], [], [], []
                 for perm_i in range(20):
                     rng = np.random.default_rng(42 + perm_i)
                     order_p = rng.permutation(pats)
                     idx_stream = np.concatenate([pat_to_idx[p] for p in order_p])
-                    # Source scores start at age 0; as target cancers arrive, source weights decay by rho_dec^(k_step)
-                    mal_scores = list(s_src_m)
-                    mal_ages = [0] * len(s_src_m)
-                    mal_mult = [1.0] * len(s_src_m)
-                    fn, tn, aud_ben, n_frz = 0, 0, 0, 0
+                    # Per-stratum source + decaying target malignant banks (Mondrian-harmonized!)
+                    tgt_scores_by_s: dict[str, list[float]] = {}
+                    tgt_ages_by_s: dict[str, list[int]] = {}
+                    tgt_mult_by_s: dict[str, list[float]] = {}
+                    fn, tn, n_aud, n_frz = 0, 0, 0, 0
                     step_t = 0
                     delay = 10
-                    pending: list[tuple[int, float, int, bool, bool]] = []
+                    pending: list[tuple[int, str, float, int, bool, bool]] = []
                     for pos, ix in enumerate(idx_stream):
-                        # Resolve delayed feedback
                         while pending and pending[0][0] <= pos:
-                            _, sc_fb, y_fb, ref_fb, aud_fb = pending.pop(0)
+                            _, sk_fb, sc_fb, y_fb, ref_fb, aud_fb = pending.pop(0)
                             if y_fb == 1 and (ref_fb or aud_fb):
                                 step_t += 1
-                                mal_scores.append(sc_fb)
-                                mal_ages.append(step_t)
-                                mal_mult.append(1.0 if ref_fb else (1.0 / pi_aud))
-                        ages_arr = np.asarray(mal_ages, dtype=float)
-                        w_nex = np.asarray(mal_mult, dtype=float) * (rho_dec ** (step_t - ages_arr))
-                        q1_t = weighted_conformal_quantile(np.asarray(mal_scores, float), w_nex, 1.0, alpha=0.05)
+                                tgt_scores_by_s.setdefault(sk_fb, []).append(sc_fb)
+                                tgt_ages_by_s.setdefault(sk_fb, []).append(step_t)
+                                tgt_mult_by_s.setdefault(sk_fb, []).append(1.0 if ref_fb else (1.0 / pi_aud))
+                        sk_cur = sk_arr[ix]
+                        src_cur = src_m_by_stratum.get(sk_cur) or src_m_global
+                        t_sc = tgt_scores_by_s.get(sk_cur, [])
+                        t_ag = tgt_ages_by_s.get(sk_cur, [])
+                        t_ml = tgt_mult_by_s.get(sk_cur, [])
+                        scores_comb = np.asarray(src_cur + t_sc, dtype=float)
+                        ages_comb = np.asarray([0] * len(src_cur) + t_ag, dtype=float)
+                        mult_comb = np.asarray([1.0] * len(src_cur) + t_ml, dtype=float)
+                        w_nex = mult_comb * (rho_dec ** (step_t - ages_comb))
+                        q1_t = weighted_conformal_quantile(scores_comb, w_nex, 1.0, alpha=0.05)
                         if q1_t >= 1.0 - 1e-12:
                             n_frz += 1
                         pv = float(pt_arr[ix])
                         yv = int(yt_arr[ix])
                         in_m = (1.0 - pv) <= q1_t
-                        in_b = pv <= q0_fixed
+                        in_b = pv <= float(q0_arr[ix])
                         disch = bool(in_b and not in_m)
                         aud = bool(disch and (pi_aud > 0.0) and (rng.random() < pi_aud))
+                        if aud:
+                            n_aud += 1
                         if yv == 1 and disch:
                             fn += 1
-                        if yv == 0 and disch:
-                            if aud:
-                                aud_ben += 1
-                            else:
-                                tn += 1
-                        pending.append((pos + delay, 1.0 - pv, yv, not disch, aud))
+                        if yv == 0 and disch and (not aud):
+                            tn += 1
+                        pending.append((pos + delay, sk_cur, 1.0 - pv, yv, not disch, aud))
                     nm = int((yt_arr == 1).sum())
                     nb = int((yt_arr == 0).sum())
                     sens_runs.append(1.0 - fn / max(1, nm))
                     spec_runs.append(tn / max(1, nb))
                     frz_runs.append(n_frz / len(idx_stream))
+                    aud_runs.append(float(n_aud))
                 nexcp_out[tname][regime][f"rho_{rho_dec}"] = {
                     "sens_mean": float(np.mean(sens_runs)),
                     "sens_sd": float(np.std(sens_runs, ddof=1)),
                     "eff_spec_mean": float(np.mean(spec_runs)),
                     "eff_spec_sd": float(np.std(spec_runs, ddof=1)),
                     "freeze_frac_mean": float(np.mean(frz_runs)),
+                    "n_discharges_audited_mean": float(np.mean(aud_runs)),
                 }
 
-    # 3. Beta-Order-Statistic PAC Local Accrual Law (Exact Analytic Theorem!)
+    # 3. Beta-Order-Statistic PAC Local Accrual Bound (Vovk 2012, ACML) — include n=78 sawtooth peak & n=79 uniform threshold!
     beta_law = []
-    for n_m in (18, 19, 25, 30, 40, 59, 80, 100, 150):
+    for n_m in (18, 19, 25, 30, 40, 59, 78, 79, 80, 100, 150):
         k = int(np.ceil((n_m + 1) * 0.95))
         if k > n_m:
             beta_law.append({
@@ -789,7 +847,7 @@ def _eval_epidemiological_audits(df: pd.DataFrame, crc_res: dict[str, Any]) -> d
     # Break-even benign specificity at 2% prevalence for NB(pt) > 0:
     # 0.02 * sens - 0.98 * (1 - spec) * pt/(1-pt) > 0  =>  spec > 1 - (0.02 * sens * (1-pt)) / (0.98 * pt)
     spec_shift_2pct = {}
-    for pt in (0.02, 0.05, 0.10):
+    for pt in (0.02, 0.05, 0.10, 0.15, 0.20):
         odds = pt / (1.0 - pt)
         be_spec_base = float(1.0 - (0.02 * base_ov["sens"]) / (0.98 * odds))
         be_spec_crc = float(1.0 - (0.02 * crc_ov["sens"]) / (0.98 * odds))
@@ -811,6 +869,38 @@ def _eval_epidemiological_audits(df: pd.DataFrame, crc_res: dict[str, Any]) -> d
             "by_benign_spec_multiplier": sweep_mult,
         }
 
+    # 3. Straddling DDI/DDI-2 FST sensitivity (assigning unknown-bin DDI III-IV & DDI-2 3-4 to FST I-III vs IV-VI)
+    #    + strictly external Tier-B FST I-III vs IV-VI AUROC
+    te_tb = te[te["source_dataset"].isin(TIER_B_DS)].copy()
+    is_f13_tb = te_tb["fst_clinician"].isin([1, 2, 3]).to_numpy()
+    is_f46_tb = te_tb["fst_clinician"].isin([4, 5, 6]).to_numpy()
+    is_straddle_tb = te_tb["source_dataset"].isin(["ddi", "ddi2"]).to_numpy() & te_tb["fst_clinician"].isna().to_numpy()
+    ytb = te_tb["y_native"].to_numpy(int)
+    ptb_bin = te_tb["p_mal"].to_numpy(float)
+    ptb_h11 = te_tb["p_mal11_ak1"].to_numpy(float)
+
+    def _auc_sub(m: np.ndarray) -> dict[str, Any]:
+        return {
+            "n": int(m.sum()),
+            "n_mal": int(ytb[m].sum()),
+            "binary_auroc": float(roc_auc_score(ytb[m], ptb_bin[m])),
+            "head11_auroc": float(roc_auc_score(ytb[m], ptb_h11[m])),
+        }
+
+    straddling_fst_sens = {
+        "n_test_straddling_ddi_ddi2": int(is_straddle_tb.sum()),
+        "tier_b_strict_fst_i_iii": _auc_sub(is_f13_tb),
+        "tier_b_strict_fst_iv_vi": _auc_sub(is_f46_tb),
+        "straddling_to_fst_i_iii": {
+            "fst_i_iii": _auc_sub(is_f13_tb | is_straddle_tb),
+            "fst_iv_vi": _auc_sub(is_f46_tb),
+        },
+        "straddling_to_fst_iv_vi": {
+            "fst_i_iii": _auc_sub(is_f13_tb),
+            "fst_iv_vi": _auc_sub(is_f46_tb | is_straddle_tb),
+        },
+    }
+
     specialist_dca = {}
     for prev in (0.10, 0.20, 0.30):
         specialist_dca[f"{int(round(100*prev))}pct"] = {}
@@ -826,6 +916,7 @@ def _eval_epidemiological_audits(df: pd.DataFrame, crc_res: dict[str, Any]) -> d
         "milk10k_optical_proxy": milk_tone_audit,
         "primary_care_2pct_spectrum_shift_dca": spec_shift_2pct,
         "specialist_dca_cluster_max": specialist_dca,
+        "straddling_fst_sensitivity": straddling_fst_sens,
     }
 
 
