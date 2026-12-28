@@ -175,12 +175,12 @@ def split_conformal_5fold(
     alpha_fn: float = 0.05,
     alpha_fp: float = 0.15,
 ) -> dict[str, Any]:
-    """Fixed-model 5-fold patient-grouped label-conditional split-conformal (no tie-breaking noise)."""
+    """Fixed-model 5-fold patient-grouped label-conditional split-conformal (shuffled, seed=42)."""
     scores = np.asarray(scores, dtype=float)
     y = np.asarray(y, dtype=int)
     pids = np.asarray(pids, dtype=str)
     n = len(y)
-    sgkf = StratifiedGroupKFold(n_splits=5)
+    sgkf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42)
 
     # Prediction set flags per lesion: in_1 (malignant retained), in_0 (benign retained)
     in_1 = np.zeros(n, dtype=bool)
@@ -256,7 +256,7 @@ def split_conformal_5fold_smoothed(
     y = np.asarray(y, dtype=int)
     pids = np.asarray(pids, dtype=str)
     n = len(y)
-    sgkf = StratifiedGroupKFold(n_splits=5)
+    sgkf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42)
     splits = list(sgkf.split(np.zeros(n), y, groups=pids))
     sens_l, spec_l, abst_l = [], [], []
     for sd in range(n_seeds):
@@ -293,6 +293,50 @@ def split_conformal_5fold_smoothed(
         "spec_sd": float(np.std(spec_l, ddof=1)),
         "abst_mean": float(np.mean(abst_l)),
         "abst_sd": float(np.std(abst_l, ddof=1)),
+    }
+
+
+def split_conformal_tierA_to_tierB(
+    scores: np.ndarray,
+    y: np.ndarray,
+    is_tier_a: np.ndarray,
+    is_tier_b: np.ndarray,
+    alpha_fn: float = 0.05,
+    alpha_fp: float = 0.15,
+) -> dict[str, Any]:
+    """Strict external split-conformal transfer: calibrate ONLY on Tier-A (n=197), evaluate ONLY on Tier-B (n=303)."""
+    scores = np.asarray(scores, dtype=float)
+    y = np.asarray(y, dtype=int)
+    s_cal, y_cal = scores[is_tier_a], y[is_tier_a]
+    s_mal = 1.0 - s_cal[y_cal == 1]
+    s_ben = s_cal[y_cal == 0]
+    k1 = math.ceil((len(s_mal) + 1) * (1.0 - alpha_fn))
+    q1 = 1.0 if k1 > len(s_mal) else float(np.sort(s_mal)[k1 - 1])
+    k0 = math.ceil((len(s_ben) + 1) * (1.0 - alpha_fp))
+    q0 = 1.0 if k0 > len(s_ben) else float(np.sort(s_ben)[k0 - 1])
+
+    st = scores[is_tier_b]
+    yt = y[is_tier_b]
+    in_1 = (1.0 - st) <= q1
+    in_0 = st <= q0
+    low = in_0 & (~in_1)
+    high = in_1 & (~in_0)
+    abst = ~(low | high)
+    ref = ~low
+    tp = int((ref & (yt == 1)).sum())
+    fn = int(((~ref) & (yt == 1)).sum())
+    tn = int(((~ref) & (yt == 0)).sum())
+    n_pos = int((yt == 1).sum())
+    n_neg = int((yt == 0).sum())
+    return {
+        "n_cal_tier_a": int(is_tier_a.sum()),
+        "n_test_tier_b": int(is_tier_b.sum()),
+        "sens": float(tp / max(1, n_pos)),
+        "fn": fn,
+        "spec": float(tn / max(1, n_neg)),
+        "tn": tn,
+        "abst": float(abst.mean()),
+        "ref_burden": float(ref.mean()),
     }
 
 
@@ -690,9 +734,126 @@ def main() -> int:
     # ==========================================================================
     # 6. Updated Conformal-Abstention Complementarity (Phase 2 Models Inside Encoder Abstention Zone)
     # ==========================================================================
-    print("6/6 Running Phase 2 Conformal-Abstention Complementarity...", flush=True)
+    print("6/6 Running Phase 2 Conformal-Abstention Complementarity & Audits...", flush=True)
+    # Strict Tier-A -> Tier-B external conformal transfer (zero Tier-A/Tier-B mixing!)
+    strict_ta_tb: dict[str, Any] = {}
+    all_t3_scores = {
+        "dermlip_panderm_zeroshot": s_zs_dl,
+        "dermfm_zero_zeroshot": zs_scores["dermfm_zero_zeroshot"],
+        **{f"{t}_P1": p1_scores[t] for t in vlm_tags},
+        "medgemma_4b_tierA_lora": s_lora,
+        "dermfm_zero_lora": enc_map["dermfm_zero_lora"],
+        "dermlip_panderm_lora": enc_map["dermlip_panderm_lora"],
+        "dinov2_vitb14_lora": enc_map["dinov2_vitb14_lora"],
+        "equal_logit_primary": s_eq_prim,
+        "head11_rho1": s_h11,
+    }
+    for mname, msc in all_t3_scores.items():
+        strict_ta_tb[mname] = split_conformal_tierA_to_tierB(msc, y_native, subgroups["tier_a"], subgroups["tier_b"])
+    results["strict_tierA_to_tierB_conformal"] = strict_ta_tb
+
+    # Post-Cutoff 2025 Pretraining Contamination Audit (DDI 2022 vs Post-Cutoff DDI-2 2025 + MRA-MIDAS 2025)
+    ds_arr = pool["source_dataset"].astype(str).to_numpy()
+    m_ddi_f4 = (ds_arr == "ddi") & subgroups["fst_iv_vi"]
+    m_post_f4 = np.isin(ds_arr, ["ddi2", "mra_midas"]) & subgroups["fst_iv_vi"]
+    m_ddi_tb = (ds_arr == "ddi") & subgroups["tier_b"]
+    m_post_tb = np.isin(ds_arr, ["ddi2", "mra_midas"]) & subgroups["tier_b"]
+    contam_models = {
+        "dermlip_panderm_zeroshot": s_zs_dl,
+        "dermfm_zero_zeroshot": zs_scores["dermfm_zero_zeroshot"],
+        "medgemma_27b_P1": s_mg27,
+        "medgemma_27b_P2": s_mg27_p2,
+        "qwen3b_P2": s_q3_p2,
+        "qwen3b_P4": s_q3_p4,
+        "medgemma_4b_tierA_lora": s_lora,
+        "equal_logit_primary": s_eq_prim,
+        "head11_rho1": s_h11,
+    }
+    contam_out: dict[str, Any] = {
+        "counts": {
+            "ddi_fst_iv_vi": {"n": int(m_ddi_f4.sum()), "n_mal": int(y_native[m_ddi_f4].sum())},
+            "post_2025_fst_iv_vi": {"n": int(m_post_f4.sum()), "n_mal": int(y_native[m_post_f4].sum())},
+            "ddi_tier_b": {"n": int(m_ddi_tb.sum()), "n_mal": int(y_native[m_ddi_tb].sum())},
+            "post_2025_tier_b": {"n": int(m_post_tb.sum()), "n_mal": int(y_native[m_post_tb].sum())},
+        },
+        "models": {},
+    }
+    for mname, msc in contam_models.items():
+        contam_out["models"][mname] = {}
+        for sk_c, m_c in [
+            ("ddi_fst_iv_vi", m_ddi_f4),
+            ("post_2025_fst_iv_vi", m_post_f4),
+            ("ddi_tier_b", m_ddi_tb),
+            ("post_2025_tier_b", m_post_tb),
+        ]:
+            auc_c, lo_c, hi_c = cluster_boot_ci(y_native[m_c], msc[m_c], pids[m_c], n_boot=2000)
+            contam_out["models"][mname][sk_c] = {"auroc": auc_c, "ci": [lo_c, hi_c]}
+    results["post_cutoff_2025_contamination_audit"] = contam_out
+
+    # Clean Nested-120 Gemini 2-Test Holm Family (detached from legacy P3 open VLMs)
+    study_cache_dir = PROC.parent / "study_cache"
+    if (study_cache_dir / "master_pool.json").exists():
+        mp120 = json.loads((study_cache_dir / "master_pool.json").read_text())
+        n120_uids, n120_y, n120_pids, n120_flash, n120_lite = [], [], [], [], []
+        uid_to_eq = dict(zip(uids, s_eq_prim))
+        uid_to_y = dict(zip(uids, y_native))
+        uid_to_pid = dict(zip(uids, pids))
+        for item in mp120:
+            cid = item["case_id"]
+            luid = str(item["lesion_uid"])
+            if luid not in uid_to_eq:
+                continue
+            f_j = json.loads((study_cache_dir / cid / "ARM2_FRONTIER_VLM.json").read_text())
+            l_j = json.loads((study_cache_dir / cid / "ARM2_FLASH_LITE_SUPPLEMENTARY.json").read_text())
+
+            def _vscore(j: dict[str, Any]) -> float:
+                conf = float(j.get("confidence_pct", 50.0)) / 100.0
+                return conf if bool(j.get("biopsy_recommended", True)) else (1.0 - conf)
+
+            n120_uids.append(luid)
+            n120_y.append(int(uid_to_y[luid]))
+            n120_pids.append(str(uid_to_pid[luid]))
+            n120_flash.append(_vscore(f_j))
+            n120_lite.append(_vscore(l_j))
+        y120 = np.asarray(n120_y, dtype=int)
+        p120 = np.asarray(n120_pids, dtype=str)
+        eq120 = np.asarray([uid_to_eq[u] for u in n120_uids], dtype=float)
+        fl120 = np.asarray(n120_flash, dtype=float)
+        lt120 = np.asarray(n120_lite, dtype=float)
+        d_fl, blo_fl, bhi_fl, bp_fl = paired_cluster_boot_p(y120, eq120, fl120, p120)
+        dp_fl = paired_delong_p(y120, eq120, fl120)
+        d_lt, blo_lt, bhi_lt, bp_lt = paired_cluster_boot_p(y120, eq120, lt120, p120)
+        dp_lt = paired_delong_p(y120, eq120, lt120)
+        h_dp = holm_adjust([dp_fl, dp_lt])
+        h_bp = holm_adjust([bp_fl, bp_lt])
+        results["nested120_gemini_clean_audit"] = {
+            "n": int(len(y120)),
+            "construct": "P3_biopsy_recommended_verbalized",
+            "equal_logit_auroc": float(roc_auc_score(y120, eq120)),
+            "gemini_35_flash_auroc": float(roc_auc_score(y120, fl120)),
+            "gemini_35_flash_lite_auroc": float(roc_auc_score(y120, lt120)),
+            "eq_vs_flash": {"delta": d_fl, "delong_p": dp_fl, "delong_holm2_p": h_dp[0], "boot_p": bp_fl, "boot_holm2_p": h_bp[0]},
+            "eq_vs_flash_lite": {"delta": d_lt, "delong_p": dp_lt, "delong_holm2_p": h_dp[1], "boot_p": bp_lt, "boot_holm2_p": h_bp[1]},
+        }
+
+    # Optional Track 2B MedGemma-4B Resolution (256/448/768) & Modality-Fix Parity auto-ingestion
+    res_pq = P2_DIR / "vlm500_medgemma4b_res_mod_parity.parquet"
+    if res_pq.exists():
+        rdf = pd.read_parquet(res_pq)
+        res_out: dict[str, Any] = {"available": True, "conditions": {}}
+        for cname, g in rdf.groupby("condition"):
+            sc = g.set_index("lesion_uid").loc[uids, "p_mal"].to_numpy(float)
+            res_out["conditions"][str(cname)] = {
+                "native": _eval_model_subgroups(sc, y_native, pids, subgroups),
+                "paired139_auroc": float(roc_auc_score(y_native[subgroups["paired"]], sc[subgroups["paired"]])),
+                "split_conformal_5fold": split_conformal_5fold(sc, y_native, pids, subgroups),
+            }
+        results["medgemma4b_res_mod_parity_2b"] = res_out
+    else:
+        results["medgemma4b_res_mod_parity_2b"] = {"available": False}
+
     # Identify exact abstention zone on VLM-500 under 5-fold split-conformal (alpha_fn=0.05, alpha_fp=0.15)
-    sgkf = StratifiedGroupKFold(n_splits=5)
+    sgkf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42)
     for enc_name, enc_sc in [("head11_rho10", enc_map["head11_rho10"]), ("equal_logit_primary", s_eq_prim)]:
         in1 = np.zeros(len(y_native), dtype=bool)
         in0 = np.zeros(len(y_native), dtype=bool)

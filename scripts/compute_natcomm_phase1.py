@@ -21,7 +21,12 @@ from backend.core.schemas import (
 )
 from backend.models.dual_stream import DX11_ORDER, MALIGNANT_11_INDICES
 from backend.services.conformal_referral import MondrianConformalCalibrator
-from backend.services.shift_conformal import weighted_conformal_quantile
+from backend.services.shift_conformal import (
+    evaluate_wcp_on_target,
+    run_dr_aci_simulation,
+    run_online_aci_simulation,
+    weighted_conformal_quantile,
+)
 from scripts.compute_v2_option_a_stats import (
     _cal_metrics,
     _cluster_boot_ci,
@@ -578,18 +583,13 @@ def _mlls_em_prior(p_src_scores: np.ndarray, pi_src: float, max_iter: int = 200)
     return pi_t, num / np.clip(den, 1e-12, None)
 
 
-def _eval_four_regime_shift(df: pd.DataFrame) -> dict[str, Any]:
-    """Evaluate Label-Shift CP (Podkopaev & Ramdas 2021), Nonexchangeable CP (Barber et al. 2023), & Beta-PAC Accrual Law."""
-    in_scope = (df["biopsy_proven"] == True) & (df["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")  # noqa: E712
-    src_cal = df[(df["split"] == "cal") & in_scope & df["source_dataset"].isin(TIER_A_DS)].copy()
-    tb_all = df[df["split"].isin(["cal", "test"]) & in_scope & df["source_dataset"].isin(TIER_B_DS)].copy()
-
+def _eval_lscp_for_score(src_cal: pd.DataFrame, tb_all: pd.DataFrame, score_col: str) -> dict[str, Any]:
+    """Label-Shift CP (Podkopaev & Ramdas 2021) for a specified probability score column."""
     pi_src = float(src_cal["y_native"].mean())
-    src_p = src_cal["p_mal"].to_numpy(float)
+    src_p = src_cal[score_col].to_numpy(float)
     src_y = src_cal["y_native"].to_numpy(int)
 
-    # 1. Label-Shift CP (Podkopaev & Ramdas, NeurIPS 2021)
-    lscp_out: dict[str, Any] = {"pi_src_tier_a_cal": pi_src, "targets": {}}
+    lscp_out: dict[str, Any] = {"score_col": score_col, "pi_src_tier_a_cal": pi_src, "targets": {}}
     for tname, tdf in [
         ("MRA_MIDAS", tb_all[tb_all["source_dataset"] == "mra_midas"]),
         ("TIER_B_POOLED", tb_all),
@@ -598,12 +598,11 @@ def _eval_four_regime_shift(df: pd.DataFrame) -> dict[str, Any]:
         ("FST_IV_VI", tb_all[tb_all["fst_clinician"].isin([4, 5, 6])]),
     ]:
         yt = tdf["y_native"].to_numpy(int)
-        pt = tdf["p_mal"].to_numpy(float)
+        pt = tdf[score_col].to_numpy(float)
         is_mel = (tdf["dx_11class"].astype(str) == "mel").to_numpy()
         is_f46 = tdf["fst_clinician"].isin([4, 5, 6]).to_numpy()
 
         pi_hat, p_ls_tgt = _mlls_em_prior(pt, pi_src)
-        _, p_ls_src = _mlls_em_prior(src_p, pi_src)  # Wait: reweight source using target pi_hat!
         num_s = np.clip(src_p, 1e-6, 1 - 1e-6) * (pi_hat / pi_src)
         den_s = num_s + (1.0 - np.clip(src_p, 1e-6, 1 - 1e-6)) * ((1.0 - pi_hat) / (1.0 - pi_src))
         p_ls_src = num_s / np.clip(den_s, 1e-12, None)
@@ -611,8 +610,6 @@ def _eval_four_regime_shift(df: pd.DataFrame) -> dict[str, Any]:
         raw_cal = _cal_metrics(yt, pt)
         ls_cal = _cal_metrics(yt, p_ls_tgt)
 
-        # Podkopaev & Ramdas exact marginal label-shift weighted conformal set at alpha=0.05
-        # Score s(x, y) = 1 - p_ls(y | x); weight w(y) = pi_hat/pi_src if y=1 else (1-pi_hat)/(1-pi_src)
         w1 = pi_hat / pi_src
         w0 = (1.0 - pi_hat) / (1.0 - pi_src)
         s_cal_true = np.where(src_y == 1, 1.0 - p_ls_src, p_ls_src)
@@ -629,13 +626,11 @@ def _eval_four_regime_shift(df: pd.DataFrame) -> dict[str, Any]:
         f46_m = (yt == 1) & is_f46
         f46_fn = int((f46_m & disch).sum())
 
-        # Label-conditional LS-CP check (exact invariance proof: w1 cancels on Y=1, p_ls monotone in p_mal!)
         q1_lc_ls = _vovk_q(1.0 - p_ls_src[src_y == 1], 0.05)
         q1_lc_raw = _vovk_q(1.0 - src_p[src_y == 1], 0.05)
         miss_lc_ls = int(((yt == 1) & ((1.0 - p_ls_tgt) > q1_lc_ls)).sum())
         miss_lc_raw = int(((yt == 1) & ((1.0 - pt) > q1_lc_raw)).sum())
 
-        # Modality-stratified Label-Shift CP check (harmonizing modality matching with WCP/ACI/NexCP)
         t_mods = tdf["modality"].astype(str).to_numpy()
         s_mods = src_cal["modality"].astype(str).to_numpy()
         ms_cov = np.zeros(len(tdf), dtype=bool)
@@ -684,27 +679,45 @@ def _eval_four_regime_shift(df: pd.DataFrame) -> dict[str, Any]:
             "modality_stratified_lscp_sens": float(1.0 - ms_fn / max(1, int((yt == 1).sum()))),
             "modality_stratified_lscp_spec": float(ms_tn / max(1, int((yt == 0).sum()))),
         }
+    return lscp_out
 
-    # 2. Nonexchangeable CP (Barber et al., Annals of Statistics 2023) — HARMONIZED Mondrian stratification
-    #    matching Zero-Shot / WCP / ACI (fst_stratified_dermoscopy_enabled=False)!
-    base_cal = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=False)
-    base_cal.fit(
-        src_p,
-        src_y,
-        [Modality(str(x)) for x in src_cal["modality"]],
-        [AnatomicalDomain(str(x)) for x in src_cal["anatomical_domain"]],
-        _fst_list(src_cal),
-    )
-    # Build per-stratum source malignant nonconformity arrays matching MondrianConformalCalibrator's exact stratum lookup
-    src_strata_list = [
+
+def _eval_nexcp_harmonized(src_cal: pd.DataFrame, tb_all: pd.DataFrame, score_col: str) -> dict[str, Any]:
+    """Harmonized Mondrian Nonexchangeable CP (Barber et al. 2023) with exact within-modality fallback
+    matching shift_conformal.py AND per-stratum decay clocks (eliminating cross-stratum clock decay)."""
+    src_p = src_cal[score_col].to_numpy(float)
+    src_y = src_cal["y_native"].to_numpy(int)
+    src_mod = src_cal["modality"].astype(str).to_numpy()
+    src_dom = src_cal["anatomical_domain"].astype(str).to_numpy()
+    src_sk = np.asarray([
         build_conformal_stratum_key(Modality(str(m)), AnatomicalDomain(str(d)), f, fst_stratified_dermoscopy_enabled=False)
         for m, d, f in zip(src_cal["modality"], src_cal["anatomical_domain"], _fst_list(src_cal))
-    ]
-    src_m_by_stratum: dict[str, list[float]] = {}
-    for sk, pv_s, yv_s in zip(src_strata_list, src_p, src_y):
-        if int(yv_s) == 1:
-            src_m_by_stratum.setdefault(sk, []).append(float(1.0 - pv_s))
-    src_m_global = [float(1.0 - pv_s) for pv_s, yv_s in zip(src_p, src_y) if int(yv_s) == 1]
+    ])
+
+    def _resolve_bucket(sk: str, mod_str: str, dom_str: str) -> tuple[str, np.ndarray]:
+        idx = np.flatnonzero(src_sk == sk)
+        if len(idx) > 0:
+            return sk, idx
+        idx_md = np.flatnonzero((src_mod == mod_str) & (src_dom == dom_str))
+        if len(idx_md) > 0:
+            return f"FB_MD::{mod_str}|{dom_str}", idx_md
+        idx_m = np.flatnonzero(src_mod == mod_str)
+        if len(idx_m) > 0:
+            return f"FB_M::{mod_str}", idx_m
+        return "FB_GLOBAL", np.arange(len(src_sk))
+
+    bucket_cache: dict[tuple[str, str, str], tuple[str, list[float], float]] = {}
+
+    def _get_bucket_info(sk: str, mod_str: str, dom_str: str) -> tuple[str, list[float], float]:
+        key = (sk, mod_str, dom_str)
+        if key not in bucket_cache:
+            bkey, cidx = _resolve_bucket(sk, mod_str, dom_str)
+            cy = src_y[cidx]
+            cp = src_p[cidx]
+            s_mal = (1.0 - cp[cy == 1]).tolist()
+            q0 = _vovk_q(cp[cy == 0], 0.15)
+            bucket_cache[key] = (bkey, s_mal, q0)
+        return bucket_cache[key]
 
     nexcp_out: dict[str, Any] = {}
     for tname, tdf in [
@@ -717,21 +730,18 @@ def _eval_four_regime_shift(df: pd.DataFrame) -> dict[str, Any]:
         pats = tdf["patient_uid"].astype(str).unique().tolist()
         pat_to_idx = {p: np.where(tdf["patient_uid"].astype(str).to_numpy() == p)[0] for p in pats}
         yt_arr = tdf["y_native"].to_numpy(int)
-        pt_arr = tdf["p_mal"].to_numpy(float)
-        mod_arr = [Modality(str(x)) for x in tdf["modality"]]
-        dom_arr = [AnatomicalDomain(str(x)) for x in tdf["anatomical_domain"]]
+        pt_arr = tdf[score_col].to_numpy(float)
+        mod_arr = tdf["modality"].astype(str).tolist()
+        dom_arr = tdf["anatomical_domain"].astype(str).tolist()
         fst_arr = _fst_list(tdf)
         sk_arr = [
-            build_conformal_stratum_key(m, d, f, fst_stratified_dermoscopy_enabled=False)
+            build_conformal_stratum_key(Modality(m), AnatomicalDomain(d), f, fst_stratified_dermoscopy_enabled=False)
             for m, d, f in zip(mod_arr, dom_arr, fst_arr)
         ]
-        # Precompute Mondrian q0 per lesion (exact same fallback hierarchy as Zero-Shot/WCP/ACI)
-        q0_arr = np.asarray(
-            [float(base_cal.predict(0.5, m, d, f).q_hat_benign) for m, d, f in zip(mod_arr, dom_arr, fst_arr)],
-            dtype=float,
-        )
+        binfo_arr = [_get_bucket_info(sk, m, d) for sk, m, d in zip(sk_arr, mod_arr, dom_arr)]
+
         nexcp_out[tname] = {}
-        for regime, pi_aud in [("selective_0pct", 0.0), ("audited_10pct", 0.10)]:
+        for regime, pi_aud in [("selective_0pct", 0.0), ("ipw_heuristic_10pct", 0.10)]:
             nexcp_out[tname][regime] = {}
             for rho_dec in (0.99, 0.995):
                 sens_runs, spec_runs, frz_runs, aud_runs = [], [], [], []
@@ -739,38 +749,37 @@ def _eval_four_regime_shift(df: pd.DataFrame) -> dict[str, Any]:
                     rng = np.random.default_rng(42 + perm_i)
                     order_p = rng.permutation(pats)
                     idx_stream = np.concatenate([pat_to_idx[p] for p in order_p])
-                    # Per-stratum source + decaying target malignant banks (Mondrian-harmonized!)
-                    tgt_scores_by_s: dict[str, list[float]] = {}
-                    tgt_ages_by_s: dict[str, list[int]] = {}
-                    tgt_mult_by_s: dict[str, list[float]] = {}
+                    tgt_scores_by_b: dict[str, list[float]] = {}
+                    tgt_ages_by_b: dict[str, list[int]] = {}
+                    tgt_mult_by_b: dict[str, list[float]] = {}
+                    step_by_b: dict[str, int] = {}
                     fn, tn, n_aud, n_frz = 0, 0, 0, 0
-                    step_t = 0
                     delay = 10
                     pending: list[tuple[int, str, float, int, bool, bool]] = []
                     for pos, ix in enumerate(idx_stream):
                         while pending and pending[0][0] <= pos:
-                            _, sk_fb, sc_fb, y_fb, ref_fb, aud_fb = pending.pop(0)
+                            _, bk_fb, sc_fb, y_fb, ref_fb, aud_fb = pending.pop(0)
                             if y_fb == 1 and (ref_fb or aud_fb):
-                                step_t += 1
-                                tgt_scores_by_s.setdefault(sk_fb, []).append(sc_fb)
-                                tgt_ages_by_s.setdefault(sk_fb, []).append(step_t)
-                                tgt_mult_by_s.setdefault(sk_fb, []).append(1.0 if ref_fb else (1.0 / pi_aud))
-                        sk_cur = sk_arr[ix]
-                        src_cur = src_m_by_stratum.get(sk_cur) or src_m_global
-                        t_sc = tgt_scores_by_s.get(sk_cur, [])
-                        t_ag = tgt_ages_by_s.get(sk_cur, [])
-                        t_ml = tgt_mult_by_s.get(sk_cur, [])
+                                step_by_b[bk_fb] = step_by_b.get(bk_fb, 0) + 1
+                                tgt_scores_by_b.setdefault(bk_fb, []).append(sc_fb)
+                                tgt_ages_by_b.setdefault(bk_fb, []).append(step_by_b[bk_fb])
+                                tgt_mult_by_b.setdefault(bk_fb, []).append(1.0 if ref_fb else (1.0 / pi_aud))
+                        bkey_cur, src_cur, q0_cur = binfo_arr[ix]
+                        cur_step = step_by_b.get(bkey_cur, 0)
+                        t_sc = tgt_scores_by_b.get(bkey_cur, [])
+                        t_ag = tgt_ages_by_b.get(bkey_cur, [])
+                        t_ml = tgt_mult_by_b.get(bkey_cur, [])
                         scores_comb = np.asarray(src_cur + t_sc, dtype=float)
                         ages_comb = np.asarray([0] * len(src_cur) + t_ag, dtype=float)
                         mult_comb = np.asarray([1.0] * len(src_cur) + t_ml, dtype=float)
-                        w_nex = mult_comb * (rho_dec ** (step_t - ages_comb))
+                        w_nex = mult_comb * (rho_dec ** (cur_step - ages_comb))
                         q1_t = weighted_conformal_quantile(scores_comb, w_nex, 1.0, alpha=0.05)
                         if q1_t >= 1.0 - 1e-12:
                             n_frz += 1
                         pv = float(pt_arr[ix])
                         yv = int(yt_arr[ix])
                         in_m = (1.0 - pv) <= q1_t
-                        in_b = pv <= float(q0_arr[ix])
+                        in_b = pv <= q0_cur
                         disch = bool(in_b and not in_m)
                         aud = bool(disch and (pi_aud > 0.0) and (rng.random() < pi_aud))
                         if aud:
@@ -779,7 +788,7 @@ def _eval_four_regime_shift(df: pd.DataFrame) -> dict[str, Any]:
                             fn += 1
                         if yv == 0 and disch and (not aud):
                             tn += 1
-                        pending.append((pos + delay, sk_cur, 1.0 - pv, yv, not disch, aud))
+                        pending.append((pos + delay, bkey_cur, 1.0 - pv, yv, not disch, aud))
                     nm = int((yt_arr == 1).sum())
                     nb = int((yt_arr == 0).sum())
                     sens_runs.append(1.0 - fn / max(1, nm))
@@ -794,6 +803,124 @@ def _eval_four_regime_shift(df: pd.DataFrame) -> dict[str, Any]:
                     "freeze_frac_mean": float(np.mean(frz_runs)),
                     "n_discharges_audited_mean": float(np.mean(aud_runs)),
                 }
+    return nexcp_out
+
+
+def _eval_lowshot_harmonized(tb_all: pd.DataFrame, score_col: str) -> dict[str, Any]:
+    """Regime 4: Harmonized Low-Shot Local Calibration Curve (fst_stratified_dermoscopy_enabled=False)."""
+    lowshot_harm: dict[str, Any] = {}
+    for target_name, sub_df in [
+        ("MRA_MIDAS", tb_all[tb_all["source_dataset"] == "mra_midas"].reset_index(drop=True)),
+        ("FST_IV_VI", tb_all[tb_all["fst_clinician"].isin([4, 5, 6])].reset_index(drop=True)),
+    ]:
+        pats_u = sub_df["patient_uid"].astype(str).unique()
+        lowshot_harm[target_name] = {}
+        for bud_lbl, bud_n in [("25", 25), ("50", 50), ("100", 100), ("200", 200), ("50pct", -1)]:
+            sens_l, spec_l = [], []
+            for d_i in range(20):
+                rng_l = np.random.default_rng(1000 + d_i)
+                perm_p = rng_l.permutation(pats_u)
+                cal_pids = set()
+                n_acc = 0
+                target_n = len(sub_df) // 2 if bud_n < 0 else bud_n
+                p_counts = sub_df["patient_uid"].astype(str).value_counts().to_dict()
+                for p_id in perm_p:
+                    if n_acc >= target_n:
+                        break
+                    cal_pids.add(str(p_id))
+                    n_acc += int(p_counts[str(p_id)])
+                m_c = sub_df["patient_uid"].astype(str).isin(cal_pids).to_numpy()
+                c_df = sub_df[m_c]
+                t_df = sub_df[~m_c]
+                if len(t_df) == 0 or c_df["y_native"].nunique() < 2:
+                    continue
+                cal_h = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=False)
+                cal_h.fit(
+                    c_df[score_col].to_numpy(float),
+                    c_df["y_native"].to_numpy(int),
+                    [Modality(str(x)) for x in c_df["modality"]],
+                    [AnatomicalDomain(str(x)) for x in c_df["anatomical_domain"]],
+                    _fst_list(c_df),
+                )
+                yt_h = t_df["y_native"].to_numpy(int)
+                pt_h = t_df[score_col].to_numpy(float)
+                mods_h = [Modality(str(x)) for x in t_df["modality"]]
+                doms_h = [AnatomicalDomain(str(x)) for x in t_df["anatomical_domain"]]
+                fsts_h = _fst_list(t_df)
+                disch_h = np.zeros(len(t_df), dtype=bool)
+                for ii in range(len(t_df)):
+                    pred_ii = cal_h.predict(float(pt_h[ii]), mods_h[ii], doms_h[ii], fsts_h[ii])
+                    disch_h[ii] = (pred_ii.triage_action.value == "LOW_RISK_MONITOR")
+                fn_h = int(((yt_h == 1) & disch_h).sum())
+                tn_h = int(((yt_h == 0) & disch_h).sum())
+                sens_l.append(1.0 - fn_h / max(1, int((yt_h == 1).sum())))
+                spec_l.append(tn_h / max(1, int((yt_h == 0).sum())))
+            lowshot_harm[target_name][bud_lbl] = {
+                "sens_mean": float(np.mean(sens_l)),
+                "sens_sd": float(np.std(sens_l, ddof=1)),
+                "spec_mean": float(np.mean(spec_l)),
+                "spec_sd": float(np.std(spec_l, ddof=1)),
+            }
+    return lowshot_harm
+
+
+def _eval_four_regime_shift(df: pd.DataFrame) -> dict[str, Any]:
+    """Evaluate unified Four-Regime Shift Taxonomy on BOTH Head-11 P_11(mal) (Pillar 1-2 unified)
+    and Equal-Logit binary head, with fixed Mondrian-harmonized per-stratum-clock NexCP & Beta-PAC bounds."""
+    in_scope = (df["biopsy_proven"] == True) & (df["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")  # noqa: E712
+    src_cal = df[(df["split"] == "cal") & in_scope & df["source_dataset"].isin(TIER_A_DS)].copy()
+    tb_all = df[df["split"].isin(["cal", "test"]) & in_scope & df["source_dataset"].isin(TIER_B_DS)].copy()
+
+    # 1. Equal-logit (binary head) LS-CP, fixed NexCP, and Regime 4 harmonized curve
+    lscp_out = _eval_lscp_for_score(src_cal, tb_all, "p_mal")
+    nexcp_out = _eval_nexcp_harmonized(src_cal, tb_all, "p_mal")
+    lowshot_harm = _eval_lowshot_harmonized(tb_all, "p_mal")
+
+    # 2. UNIFIED PILLAR 1-2: Complete 4-Regime Shift Taxonomy on Head-11 P_11(mal) (using DermFM-Zero 512-D z_joint)
+    if "z_joint" in df.columns:
+        df_h11_shift = df.copy()
+    else:
+        eq_df = pd.read_parquet(PROCESSED / "predictions_equal_logit_m749.parquet")[["lesion_uid", "z_joint"]]
+        df_h11_shift = df.merge(eq_df, on="lesion_uid", how="left").copy()
+    df_h11_shift["p_mal"] = df_h11_shift["p_mal11_ak1"].astype(float)
+    df_h11_shift["malignancy_binary"] = df_h11_shift["y_native"].astype(int)
+    h11_cal = df_h11_shift[(df_h11_shift["split"] == "cal") & in_scope & df_h11_shift["source_dataset"].isin(TIER_A_DS)].reset_index(drop=True)
+    h11_tb = df_h11_shift[df_h11_shift["split"].isin(["cal", "test"]) & in_scope & df_h11_shift["source_dataset"].isin(TIER_B_DS)].reset_index(drop=True)
+
+    h11_targets = {
+        "TIER_B_POOLED": h11_tb,
+        "MRA_MIDAS": h11_tb[h11_tb["source_dataset"] == "mra_midas"].reset_index(drop=True),
+        "DDI": h11_tb[h11_tb["source_dataset"] == "ddi"].reset_index(drop=True),
+        "DDI2": h11_tb[h11_tb["source_dataset"] == "ddi2"].reset_index(drop=True),
+        "FST_IV_VI": h11_tb[h11_tb["fst_clinician"].isin([4, 5, 6])].reset_index(drop=True),
+    }
+    h11_wcp: dict[str, Any] = {}
+    h11_aci: dict[str, Any] = {}
+    for tname, tdf in h11_targets.items():
+        h11_wcp[tname] = evaluate_wcp_on_target(h11_cal, tdf, alpha_fn=0.05, alpha_fp=0.15, n_splits=5, seed=42)
+        h11_aci[tname] = {
+            "oracle": run_online_aci_simulation(
+                h11_cal, tdf, alpha_fn=0.05, alpha_fp=0.15, gamma=0.01, delay=10,
+                n_perms=20, seed=42, feedback_mode="oracle", clip_lower=-1.0, clip_upper=1.0,
+            ),
+            "naive_selective": run_online_aci_simulation(
+                h11_cal, tdf, alpha_fn=0.05, alpha_fp=0.15, gamma=0.01, delay=10,
+                n_perms=20, seed=42, feedback_mode="naive_selective", clip_lower=-1.0, clip_upper=1.0,
+            ),
+            "ipw_audit_10pct": run_online_aci_simulation(
+                h11_cal, tdf, alpha_fn=0.05, alpha_fp=0.15, gamma=0.01, delay=10,
+                n_perms=20, seed=42, feedback_mode="ipw_audit", audit_rate=0.10, clip_lower=-1.0, clip_upper=1.0,
+            ),
+            "guarded_dr_bank_10pct": run_dr_aci_simulation(
+                h11_cal, tdf, alpha_fn=0.05, alpha_fp=0.15, alpha0=0.01, gamma=0.01, delay=10,
+                n_perms=20, seed=42, audit_rate=0.10,
+                variance_scale_step=True, use_online_target_bank=True,
+                require_non_degenerate_bank=True, clip_lower=-1.0, clip_upper=1.0,
+            ),
+        }
+    h11_lscp = _eval_lscp_for_score(src_cal, tb_all, "p_mal11_ak1")
+    h11_nexcp = _eval_nexcp_harmonized(src_cal, tb_all, "p_mal11_ak1")
+    h11_lowshot = _eval_lowshot_harmonized(tb_all, "p_mal11_ak1")
 
     # 3. Beta-Order-Statistic PAC Local Accrual Bound (Vovk 2012, ACML) using consistent in-scope biopsy-proven patient prevalences!
     cohort_pat_stats = {}
@@ -832,67 +959,19 @@ def _eval_four_regime_shift(df: pd.DataFrame) -> dict[str, Any]:
             row_b[f"biopsies_{cname}"] = int(np.ceil((n_m / st["pi_pat"]) * st["les_per_pat"]))
         beta_law.append(row_b)
 
-    # 4. Regime 4: Harmonized Low-Shot Local Calibration Curve (fst_stratified_dermoscopy_enabled=False, matching Regimes 1-3!)
-    lowshot_harm: dict[str, Any] = {}
-    for target_name, sub_df in [
-        ("MRA_MIDAS", tb_all[tb_all["source_dataset"] == "mra_midas"].reset_index(drop=True)),
-        ("FST_IV_VI", tb_all[tb_all["fst_clinician"].isin([4, 5, 6])].reset_index(drop=True)),
-    ]:
-        pats_u = sub_df["patient_uid"].astype(str).unique()
-        lowshot_harm[target_name] = {}
-        for bud_lbl, bud_n in [("25", 25), ("50", 50), ("100", 100), ("200", 200), ("50pct", -1)]:
-            sens_l, spec_l = [], []
-            for d_i in range(20):
-                rng_l = np.random.default_rng(1000 + d_i)
-                perm_p = rng_l.permutation(pats_u)
-                cal_pids = set()
-                n_acc = 0
-                target_n = len(sub_df) // 2 if bud_n < 0 else bud_n
-                p_counts = sub_df["patient_uid"].astype(str).value_counts().to_dict()
-                for p_id in perm_p:
-                    if n_acc >= target_n:
-                        break
-                    cal_pids.add(str(p_id))
-                    n_acc += int(p_counts[str(p_id)])
-                m_c = sub_df["patient_uid"].astype(str).isin(cal_pids).to_numpy()
-                c_df = sub_df[m_c]
-                t_df = sub_df[~m_c]
-                if len(t_df) == 0 or c_df["y_native"].nunique() < 2:
-                    continue
-                cal_h = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=False)
-                cal_h.fit(
-                    c_df["p_mal"].to_numpy(float),
-                    c_df["y_native"].to_numpy(int),
-                    [Modality(str(x)) for x in c_df["modality"]],
-                    [AnatomicalDomain(str(x)) for x in c_df["anatomical_domain"]],
-                    _fst_list(c_df),
-                )
-                yt_h = t_df["y_native"].to_numpy(int)
-                pt_h = t_df["p_mal"].to_numpy(float)
-                mods_h = [Modality(str(x)) for x in t_df["modality"]]
-                doms_h = [AnatomicalDomain(str(x)) for x in t_df["anatomical_domain"]]
-                fsts_h = _fst_list(t_df)
-                disch_h = np.zeros(len(t_df), dtype=bool)
-                for ii in range(len(t_df)):
-                    pred_ii = cal_h.predict(float(pt_h[ii]), mods_h[ii], doms_h[ii], fsts_h[ii])
-                    disch_h[ii] = (pred_ii.triage_action.value == "LOW_RISK_MONITOR")
-                fn_h = int(((yt_h == 1) & disch_h).sum())
-                tn_h = int(((yt_h == 0) & disch_h).sum())
-                sens_l.append(1.0 - fn_h / max(1, int((yt_h == 1).sum())))
-                spec_l.append(tn_h / max(1, int((yt_h == 0).sum())))
-            lowshot_harm[target_name][bud_lbl] = {
-                "sens_mean": float(np.mean(sens_l)),
-                "sens_sd": float(np.std(sens_l, ddof=1)),
-                "spec_mean": float(np.mean(spec_l)),
-                "spec_sd": float(np.std(spec_l, ddof=1)),
-            }
-
     return {
         "label_shift_cp": lscp_out,
         "nonexchangeable_cp": nexcp_out,
         "beta_pac_accrual_law": beta_law,
         "beta_pac_cohort_patient_stats": cohort_pat_stats,
         "low_shot_harmonized_curve": lowshot_harm,
+        "head11_unified_shift": {
+            "wcp_and_zeroshot": h11_wcp,
+            "label_shift_cp": h11_lscp,
+            "aci_streaming": h11_aci,
+            "nonexchangeable_cp": h11_nexcp,
+            "low_shot_harmonized_curve": h11_lowshot,
+        },
     }
 
 
@@ -919,14 +998,19 @@ def _eval_epidemiological_audits(df: pd.DataFrame, crc_res: dict[str, Any]) -> d
             if lvl < 0:
                 continue
             y = grp["y_native"].to_numpy(int)
+            g_p = grp["patient_uid"].astype(str).to_numpy()
             a_bin = float(roc_auc_score(y, grp["p_mal"])) if len(np.unique(y)) == 2 else None
             a_11 = float(roc_auc_score(y, grp["p_mal11_ak1"])) if len(np.unique(y)) == 2 else None
+            ci_bin = list(_cluster_boot_ci(y, grp["p_mal"].to_numpy(float), g_p, n_boot=2000, seed=42)) if len(np.unique(y)) == 2 else None
+            ci_11 = list(_cluster_boot_ci(y, grp["p_mal11_ak1"].to_numpy(float), g_p, n_boot=2000, seed=42)) if len(np.unique(y)) == 2 else None
             milk_tone_audit[f"tone_{lvl}"] = {
                 "n": int(len(grp)),
                 "n_mal": int(y.sum()),
                 "n_ben": int((y == 0).sum()),
                 "binary_auroc": a_bin,
+                "binary_ci": ci_bin,
                 "head11_auroc": a_11,
+                "head11_ci": ci_11,
             }
 
     # 2. Spectrum-shifted 2% primary-care DCA + Specialist (10%, 20%, 30%) CRC DCA
@@ -1090,9 +1174,72 @@ def main() -> int:
     epi_res = _eval_epidemiological_audits(df, crc_res)
     comp_res = _eval_abstention_complementarity(df)
 
+    # Tier-A unbiopsied training accounting (transparent reporting of clinical-diagnosis training rows)
+    tr_df = df[df["split"] == "train"].copy()
+    unbiop_train = {
+        "n_train_total": int(len(tr_df)),
+        "n_train_unbiopsied": int((~tr_df["biopsy_proven"].fillna(False).astype(bool)).sum()),
+        "pct_train_unbiopsied": float(100.0 * (~tr_df["biopsy_proven"].fillna(False).astype(bool)).mean()),
+        "by_dataset": {},
+    }
+    for ds_t, g_t in tr_df.groupby("source_dataset"):
+        nu = int((~g_t["biopsy_proven"].fillna(False).astype(bool)).sum())
+        unbiop_train["by_dataset"][str(ds_t)] = {
+            "n": int(len(g_t)),
+            "n_unbiopsied": nu,
+            "pct_unbiopsied": float(100.0 * nu / max(1, len(g_t))),
+        }
+
+    # Optional Track 2A Binary-Only LoRA Ablation auto-ingestion
+    bin_ablation_out: dict[str, Any] = {"available": False}
+    bin_pq = PROCESSED / "natcomm_phase2_outputs" / "binary_only_ablation_predictions.parquet"
+    if bin_pq.exists():
+        bdf = pd.read_parquet(bin_pq)
+        in_scope_m = (df["biopsy_proven"] == True) & (df["anatomical_domain"] != "OUT_OF_SCOPE_NAIL_MUCOSAL")  # noqa: E712
+        te_meta = df[(df["split"] == "test") & in_scope_m].copy()
+        te_b = te_meta.merge(bdf[["lesion_uid", "p_bin_eq", "l_mel_probe_eq", "p_mal11_probe_eq"]], on="lesion_uid", how="inner")
+        mvb_b = te_b[(te_b["dx_11class"].astype(str) == "mel") | (te_b["y_native"] == 0)].copy()
+        mvb_b["y_mel"] = (mvb_b["dx_11class"].astype(str) == "mel").astype(int)
+        bin_mvb = {}
+        for ck, sub in [
+            ("OVERALL", mvb_b),
+            ("TIER_A_INTERNAL", mvb_b[mvb_b["source_dataset"].isin(TIER_A_DS)]),
+            ("TIER_B_EXTERNAL", mvb_b[mvb_b["source_dataset"].isin(TIER_B_DS)]),
+            ("CLINICAL_ONLY", mvb_b[mvb_b["modality"].astype(str).str.upper() == "CLINICAL"]),
+            ("FST_I_III", mvb_b[mvb_b["fst_clinician"].isin([1, 2, 3])]),
+            ("FST_IV_VI", mvb_b[mvb_b["fst_clinician"].isin([4, 5, 6])]),
+            ("ACRAL_GLABROUS", mvb_b[mvb_b["anatomical_domain"].astype(str) == "ACRAL_GLABROUS"]),
+        ]:
+            ym = sub["y_mel"].to_numpy(int)
+            gp = sub["patient_uid"].astype(str).to_numpy()
+            sb = sub["p_bin_eq"].to_numpy(float)
+            sp = sub["l_mel_probe_eq"].to_numpy(float)
+            bin_mvb[ck] = {
+                "n_mel": int(ym.sum()),
+                "n_ben": int((ym == 0).sum()),
+                "binonly_binhead_auroc": float(roc_auc_score(ym, sb)),
+                "binonly_binhead_ci": list(_cluster_boot_ci(ym, sb, gp, n_boot=2000, seed=42)),
+                "binonly_probe11_lmel_auroc": float(roc_auc_score(ym, sp)),
+                "binonly_probe11_lmel_ci": list(_cluster_boot_ci(ym, sp, gp, n_boot=2000, seed=42)),
+                "delta_probe_vs_binhead": float(roc_auc_score(ym, sp) - roc_auc_score(ym, sb)),
+                "delong_p": _delong_two_sample_p(ym, sp, sb),
+                "cluster_boot_p": _cluster_boot_p(ym, sp, sb, gp, n_boot=2000, seed=42),
+            }
+        bin_ablation_out = {
+            "available": True,
+            "n_test_matched": int(len(te_b)),
+            "overall_malignancy_binhead_auroc": float(roc_auc_score(te_b["y_native"], te_b["p_bin_eq"])),
+            "overall_malignancy_probe11_auroc": float(roc_auc_score(te_b["y_native"], te_b["p_mal11_probe_eq"])),
+            "tier_b_malignancy_binhead_auroc": float(roc_auc_score(te_b.loc[te_b["source_dataset"].isin(TIER_B_DS), "y_native"], te_b.loc[te_b["source_dataset"].isin(TIER_B_DS), "p_bin_eq"])),
+            "tier_b_malignancy_probe11_auroc": float(roc_auc_score(te_b.loc[te_b["source_dataset"].isin(TIER_B_DS), "y_native"], te_b.loc[te_b["source_dataset"].isin(TIER_B_DS), "p_mal11_probe_eq"])),
+            "melanoma_vs_benign": bin_mvb,
+        }
+
     payload = {
         "head11_meta": head11_meta,
+        "unbiopsied_train_accounting": unbiop_train,
         "subspace_collapse": subspace,
+        "binary_only_ablation": bin_ablation_out,
         "severity_crc_and_patient_cluster": crc_res,
         "four_regime_shift": shift_res,
         "epidemiological_audits": epi_res,

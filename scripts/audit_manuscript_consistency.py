@@ -91,6 +91,13 @@ def _build_expected_checks(stats: dict[str, Any]) -> tuple[list[tuple[str, str]]
             (f"p1_mvb_{ck}_bin", f"{mvb[ck]['binary_p_mal_auroc']:.4f}"),
             (f"p1_mvb_{ck}_h11", f"{mvb[ck]['head11_l_mel_auroc']:.4f}"),
         ])
+    # Exact 2,000-resample 95% CI endpoint verification across ALL 7 Table 1b strata (in tex!)
+    ci_checks_tex: list[tuple[str, str]] = []
+    for ck in ("OVERALL", "TIER_A_INTERNAL", "TIER_B_EXTERNAL", "CLINICAL_ONLY", "FST_I_III", "FST_IV_VI", "ACRAL_GLABROUS"):
+        ci_b = mvb[ck]["binary_p_mal_ci"]
+        ci_h = mvb[ck]["head11_l_mel_ci"]
+        ci_checks_tex.append((f"t1b_ci_{ck}_bin", f"{ci_b[0]:.4f}--{ci_b[1]:.4f}"))
+        ci_checks_tex.append((f"t1b_ci_{ck}_h11", f"{ci_h[0]:.4f}--{ci_h[1]:.4f}"))
     main.extend([
         ("p1_mvb_clin_nben", f"{mvb['CLINICAL_ONLY']['n_ben']}"),
         ("p1_mvb_ovr_holm", f"{mvb['OVERALL']['cluster_boot_holm_p']:.4f}"),
@@ -145,27 +152,24 @@ def _build_expected_checks(stats: dict[str, Any]) -> tuple[list[tuple[str, str]]
         ("p1_tb_f46_h11", f"{stf['tier_b_strict_fst_iv_vi']['head11_auroc']:.4f}"),
         ("p1_strad_f46_h11", f"{stf['straddling_to_fst_iv_vi']['fst_iv_vi']['head11_auroc']:.4f}"),
     ])
-    lscp = p1["four_regime_shift"]["label_shift_cp"]["targets"]
+    hs = p1["four_regime_shift"]["head11_unified_shift"]
+    lscp_h = hs["label_shift_cp"]["targets"]
+    nex_h = hs["nonexchangeable_cp"]
+    aci_h = hs["aci_streaming"]
     main.extend([
-        ("p1_lscp_ddi2_brier", f"{lscp['DDI2']['mlls_brier']:.4f}"),
-        ("p1_lscp_ddi_sens", f"{100*lscp['DDI']['marginal_lscp_sens']:.2f}"),
-        ("p1_lscp_ddi2_sens", f"{100*lscp['DDI2']['marginal_lscp_sens']:.2f}"),
-        ("p1_lscp_f4_sens", f"{100*lscp['FST_IV_VI']['marginal_lscp_sens']:.2f}"),
-        ("p1_lscp_f4_modsens", f"{100*lscp['FST_IV_VI']['modality_stratified_lscp_sens']:.2f}"),
-    ])
-    nex = p1["four_regime_shift"]["nonexchangeable_cp"]
-    main.extend([
-        ("p1_nex_mra10", f"{100*nex['MRA_MIDAS']['audited_10pct']['rho_0.99']['sens_mean']:.2f}"),
-        ("p1_nex_pool10", f"{100*nex['TIER_B_POOLED']['audited_10pct']['rho_0.99']['sens_mean']:.2f}"),
-        ("p1_nex_ddi10", f"{100*nex['DDI']['audited_10pct']['rho_0.99']['sens_mean']:.2f}"),
-        ("p1_nex_ddi210", f"{100*nex['DDI2']['audited_10pct']['rho_0.99']['sens_mean']:.2f}"),
-        ("p1_nex_f410", f"{100*nex['FST_IV_VI']['audited_10pct']['rho_0.99']['sens_mean']:.2f}"),
-    ])
-    sh = stats["shift_conformal_adaptation"]
-    mra_dr = sh["ess_gated_dr_aci_by_target"]["MRA_MIDAS"]["dr_aci_bank_standalone"]["audit_10pct"]
-    main.extend([
-        ("sh_mra_dr_sens", f"{100*mra_dr['sensitivity_mean']:.2f}"),
-        ("sh_mra_dr_spec", f"{100*mra_dr['effective_specificity_mean']:.2f}"),
+        ("p1_h11_lscp_ddi2_brier", f"{lscp_h['DDI2']['mlls_brier']:.4f}"),
+        ("p1_h11_lscp_ddi_sens", f"{100*lscp_h['DDI']['marginal_lscp_sens']:.2f}"),
+        ("p1_h11_lscp_ddi2_sens", f"{100*lscp_h['DDI2']['marginal_lscp_sens']:.2f}"),
+        ("p1_h11_lscp_f4_sens", f"{100*lscp_h['FST_IV_VI']['marginal_lscp_sens']:.2f}"),
+        ("p1_h11_nex_mra10", f"{100*nex_h['MRA_MIDAS']['ipw_heuristic_10pct']['rho_0.99']['sens_mean']:.2f}"),
+        ("p1_h11_nex_pool10", f"{100*nex_h['TIER_B_POOLED']['ipw_heuristic_10pct']['rho_0.99']['sens_mean']:.2f}"),
+        ("p1_h11_nex_ddi10", f"{100*nex_h['DDI']['ipw_heuristic_10pct']['rho_0.99']['sens_mean']:.2f}"),
+        ("p1_h11_nex_ddi210", f"{100*nex_h['DDI2']['ipw_heuristic_10pct']['rho_0.99']['sens_mean']:.2f}"),
+        ("p1_h11_nex_f410", f"{100*nex_h['FST_IV_VI']['ipw_heuristic_10pct']['rho_0.99']['sens_mean']:.2f}"),
+        ("p1_h11_gdr_mra", f"{100*aci_h['MRA_MIDAS']['guarded_dr_bank_10pct']['sensitivity_mean']:.2f}"),
+        ("p1_h11_gdr_pool", f"{100*aci_h['TIER_B_POOLED']['guarded_dr_bank_10pct']['sensitivity_mean']:.2f}"),
+        ("p1_unbiop_tr_n", str(p1["unbiopsied_train_accounting"]["n_train_unbiopsied"])),
+        ("p1_unbiop_tr_pct", f"{p1['unbiopsied_train_accounting']['pct_train_unbiopsied']:.1f}%"),
     ])
     bp79 = next(r for r in p1["four_regime_shift"]["beta_pac_accrual_law"] if r["n_cal_mal"] == 79)
     bp78 = next(r for r in p1["four_regime_shift"]["beta_pac_accrual_law"] if r["n_cal_mal"] == 78)
@@ -236,8 +240,9 @@ def _build_expected_checks(stats: dict[str, Any]) -> tuple[list[tuple[str, str]]
         ("p2_dn2_lora_ovr", f"{enc['dinov2_vitb14_lora']['native']['overall']['auroc']:.4f}"),
         ("p2_h11_ovr", f"{enc['head11_rho1']['native']['overall']['auroc']:.4f}"),
         ("p2_h11_tb", f"{enc['head11_rho1']['native']['tier_b']['auroc']:.4f}"),
-        ("p2_h11_abst", f"{100*enc['head11_rho1']['split_conformal_5fold']['overall']['abst']:.1f}"),
-        ("p2_eq_abst", f"{100*enc['equal_logit_primary']['split_conformal_5fold']['overall']['abst']:.1f}"),
+        ("p2_post25_dlp_f4", f"{p2['post_cutoff_2025_contamination_audit']['models']['dermlip_panderm_zeroshot']['post_2025_fst_iv_vi']['auroc']:.4f}"),
+        ("p2_strict_q3_tb_s", f"{100*p2['strict_tierA_to_tierB_conformal']['qwen2_5_vl_3b_instruct_P1']['sens']:.1f}"),
+        ("p2_strict_eq_tb_s", f"{100*p2['strict_tierA_to_tierB_conformal']['equal_logit_primary']['sens']:.1f}"),
         ("p2_dv_q32", f"{dv2b['qwen2_5_vl_32b']['P1_mal_aligned']['dual_auroc']:.4f}"),
         ("p2_dv_q32_p", f"{dv2b['qwen2_5_vl_32b']['P1_mal_aligned']['delong_holm_p']:.4f}"),
         ("p2_dv_mg27", f"{dv2b['medgemma_27b_it']['P1_mal_aligned']['dual_auroc']:.4f}"),
@@ -254,13 +259,13 @@ def _build_expected_checks(stats: dict[str, Any]) -> tuple[list[tuple[str, str]]
     pt_best = p2["paired_hypothesis_tests_best_prompt"]
     main.extend([
         ("p2_mg27_p4_spec", f"{100*c2a['medgemma_27b_it']['prompts']['P4_mal_abcde']['split_conformal_5fold']['overall']['spec']:.1f}"),
-        ("p2_q3_vsm_spec", f"{100*c2a['qwen2_5_vl_3b_instruct']['verbalized_mal_json']['split_conformal_5fold_smoothed']['spec_mean']:.1f}"),
+        ("p2_mg27_vsm_spec", f"{100*c2a['medgemma_27b_it']['verbalized_mal_json']['split_conformal_5fold_smoothed']['spec_mean']:.1f}"),
         ("p2_best_dlp_q3_holm", f"{pt_best['zs_dermlip_vs_qwen3b_P2_overall']['delong_holm_p']:.4f}"),
     ])
     for ak, ad in ac["adjudicators"].items():
         suppl.append((f"st3c_{ak}_auc", f"{ad['auroc']:.4f}"))
 
-    return main, suppl
+    return main, suppl, ci_checks_tex
 
 
 def main() -> int:
@@ -280,12 +285,12 @@ def main() -> int:
     methods_md = _extract_md_section(md_text, "Methods", ["Tables"])
     main_wc = _word_count(intro_txt) + _word_count(results_txt) + _word_count(disc_txt)
 
-    main_checks, suppl_checks = _build_expected_checks(stats)
+    main_checks, suppl_checks, ci_checks_tex = _build_expected_checks(stats)
     missing_md = [(lbl, val) for lbl, val in main_checks if val not in md_text]
     tex_norm = tex_text.replace(r"\%", "%").replace("$-", "−").replace("$+", "+")
     missing_tex = [
         (lbl, val)
-        for lbl, val in main_checks
+        for lbl, val in (main_checks + ci_checks_tex)
         if val not in tex_norm and val.replace("−", "-") not in tex_norm
     ]
     suppl_norm = suppl_tex.replace(r"\%", "%").replace("$-", "−").replace("$+", "+")
@@ -309,6 +314,23 @@ def main() -> int:
         struct_fails.append("Supplementary Note 1 missing Proposition 1 proof")
     if "0.7341" not in suppl_tex:
         struct_fails.append("Suppl Table 2a missing DDI-2 Head-11 0.7341")
+    # Verify LoRA adapter_config.json hyperparameter parity & forbid stale artifacts
+    adapter_cfg_p = PROCESSED_DIR / "natcomm_phase2_outputs" / "medgemma4b_tierA_lora_best" / "adapter_config.json"
+    if adapter_cfg_p.exists():
+        acfg = json.loads(adapter_cfg_p.read_text(encoding="utf-8"))
+        if abs(float(acfg.get("lora_dropout", 0.0)) - 0.05) < 1e-6:
+            if "zero dropout" in tex_text.lower() or "dropout 0.05" not in tex_text.lower():
+                struct_fails.append("LoRA MedGemma-4B dropout mismatch against adapter_config.json (0.05)")
+    if "colab training log" in tex_text.lower():
+        struct_fails.append("Stale 'Colab training log' phrase in manuscript.tex")
+    # Verify Extended Data Table 1 FST column sums directly from manuscript.tex
+    ed_rows = re.findall(r"&\s*(\d[\d,]*)\s*&\s*(\d[\d,]*)\s*&\s*(\d[\d,]*)(?:\$\^\{c\}\$)?\s*\\\\", tex_text)
+    if len(ed_rows) >= 7:
+        c1 = sum(int(r[0].replace(",", "")) for r in ed_rows[:7])
+        c2 = sum(int(r[1].replace(",", "")) for r in ed_rows[:7])
+        c3 = sum(int(r[2].replace(",", "")) for r in ed_rows[:7])
+        if (c1, c2, c3) != (2779, 495, 8051):
+            struct_fails.append(f"Extended Data Table 1 FST column sums mismatch: {(c1, c2, c3)} != (2779, 495, 8051)")
 
     # Check raw markdown leaks (** or backticks) inside LaTeX files
     md_leaks_tex: list[str] = []
@@ -381,12 +403,12 @@ def main() -> int:
         for tok in [
             "0.8671", "0.8829", "0.8624", "0.1572", "0.6532", "0.8294", "0.5015", "0.6918",
             "0.4370", "0.7402", "16 / 542", "84.97", "15.96", "3.58", "95.71", "98.80",
-            "0.8699", "0.8311", "94.80", "97.83", "62.50", "0.9697", "0.0934", "20.83",
-            "5.56", "94.57", "96.91", "166", "250", "309", "311", "447", "477", "722", "864",
-            "90.48", "0.7729", "0.7581", "0.7022", "0.6161", "0.7338", "19.1", "12.0", "0.4513",
-            "0.8073", "0.9541", "0.6784", "0.8267", "0.8084", "0.7918", "0.8603", "41.0",
-            "42.8", "51.4", "0.6228", "0.6763", "0.7711", "0.6636", "0.6879", "0.6857",
-            "9.4", "10,160", "Patient and public involvement", "Funding.", "Extended Data Table 1",
+            "0.8699", "0.8311", "94.80", "97.83", "62.50", "0.9697", "0.0981", "5.56",
+            "94.12", "95.99", "166", "250", "309", "311", "447", "477", "722", "864",
+            "90.48", "0.7729", "0.7581", "0.8482", "0.7022", "0.6161", "0.7338", "20.6",
+            "12.1", "0.4513", "0.8073", "0.9541", "0.6784", "0.8267", "0.8084", "0.7918",
+            "0.8603", "52.0", "0.6228", "0.6763", "0.7711", "0.6674", "0.6882", "0.6831",
+            "9.4", "10,160", "908", "Patient and public involvement", "Funding.", "Extended Data Table 1",
         ]:
             if tok not in pdf_txt:
                 pdf_missing_tokens.append(tok)
@@ -394,9 +416,9 @@ def main() -> int:
         s_txt = "\n".join((p.extract_text() or "") for p in s_reader.pages)
         for stok in [
             "Proposition 1", "0.8311", "0.8699", "0.7341", "98.22", "99.02", "94.80", "18.26",
-            "0.9697", "0.7338", "0.7324", "19.1", "12.0", "0.6763", "0.7711", "0.6879", "0.6857",
-            "0.921", "33.5", "32.05", "20.77", "250", "311", "477", "864", "0.9494", "69.23",
-            "27 Individual Items", "30 Individual Items", "19 Individual Items",
+            "0.9697", "0.7338", "0.7324", "20.6", "12.1", "0.6763", "0.7711", "0.6882", "0.6831",
+            "0.8482", "0.921", "33.5", "32.05", "20.77", "250", "311", "477", "864", "0.9494",
+            "69.23", "27 Individual Items", "30 Individual Items", "19 Individual Items",
         ]:
             if stok not in s_txt:
                 pdf_missing_tokens.append(f"SUPPL:{stok}")
@@ -414,7 +436,7 @@ def main() -> int:
     figs_ok = all(ex and sz > 10000 for ex, sz in fig_status.values())
     all_ok = wc_ok and num_ok and tex_pct_ok and hygiene_ok and (len(missing_bib) == 0) and (len(unused_bib) == 0) and figs_ok and pdf_ok and pdf_extract_ok and weights_ok and cache_ok
 
-    total_checks = len(main_checks) + len(suppl_checks)
+    total_checks = len(main_checks) + len(suppl_checks) + len(ci_checks_tex)
     lines = [
         "# Manuscript Consistency Audit Report (Nature Communications Ph1+Ph2)",
         "",

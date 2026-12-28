@@ -7,13 +7,13 @@
 | :--- | :---: | :---: | :---: |
 | Title | 12 | ≤ 18 | PASS |
 | Abstract | 148 | ≤ 150 | PASS |
-| Main Text (Intro + Results + Discussion) | 3950 | ≤ 4,000 | PASS |
-| — Introduction | 361 | — | — |
-| — Results | 3109 | — | — |
-| — Discussion | 480 | — | — |
+| Main Text (Intro + Results + Discussion) | 3983 | ≤ 4,000 | PASS |
+| — Introduction | 377 | — | — |
+| — Results | 3140 | — | — |
+| — Discussion | 466 | — | — |
 
 ## 2. Automated Numeric & Table Verification (`paper_stats_verified.json`)
-- **Checks evaluated (Main + Supplement):** 190 (134 main + 56 supplement)
+- **Checks evaluated (Main + Supplement):** 206 (136 main + 56 supplement)
 - **Numeric mismatches (`manuscript.md`):** 0
 - **Numeric mismatches (`manuscript.tex`):** 0
 - **Numeric mismatches (`supplementary.tex`):** 0
