@@ -265,6 +265,37 @@ def _build_expected_checks(stats: dict[str, Any]) -> tuple[list[tuple[str, str]]
     for ak, ad in ac["adjudicators"].items():
         suppl.append((f"st3c_{ak}_auc", f"{ad['auroc']:.4f}"))
 
+    # Track 2A: Pure binary-only ablation checks
+    bo = p1.get("binary_only_ablation", {})
+    if bo.get("available"):
+        bm = bo["melanoma_vs_benign"]
+        main.extend([
+            ("t2a_mal_bin", f"{bo['overall_malignancy_binhead_auroc']:.4f}"),
+            ("t2a_ovr_head", f"{bm['OVERALL']['binonly_binhead_auroc']:.4f}"),
+            ("t2a_ovr_probe", f"{bm['OVERALL']['binonly_probe11_lmel_auroc']:.4f}"),
+            ("t2a_tb_head", f"{bm['TIER_B_EXTERNAL']['binonly_binhead_auroc']:.4f}"),
+            ("t2a_tb_probe", f"{bm['TIER_B_EXTERNAL']['binonly_probe11_lmel_auroc']:.4f}"),
+            ("t2a_clin_head", f"{bm['CLINICAL_ONLY']['binonly_binhead_auroc']:.4f}"),
+            ("t2a_clin_probe", f"{bm['CLINICAL_ONLY']['binonly_probe11_lmel_auroc']:.4f}"),
+        ])
+        for ck in ["OVERALL", "TIER_A_INTERNAL", "TIER_B_EXTERNAL", "CLINICAL_ONLY", "FST_I_III", "FST_IV_VI", "ACRAL_GLABROUS"]:
+            suppl.append((f"st6a_{ck}_h", f"{bm[ck]['binonly_binhead_auroc']:.4f}"))
+            suppl.append((f"st6a_{ck}_p", f"{bm[ck]['binonly_probe11_lmel_auroc']:.4f}"))
+
+    # Track 2B: MedGemma-4B resolution & modality-string parity checks
+    r2b = p2.get("medgemma4b_res_mod_parity_2b", {})
+    if r2b.get("available"):
+        rc = r2b["conditions"]
+        main.extend([
+            ("t2b_lora256_ovr", f"{rc['lora_mg4_256']['native']['overall']['auroc']:.4f}"),
+            ("t2b_lora448fm_ovr", f"{rc['lora_mg4_448_fixedmod']['native']['overall']['auroc']:.4f}"),
+            ("t2b_lora448fm_tb", f"{rc['lora_mg4_448_fixedmod']['native']['tier_b']['auroc']:.4f}"),
+            ("t2b_lora448fm_f4", f"{rc['lora_mg4_448_fixedmod']['native']['fst_iv_vi']['auroc']:.4f}"),
+            ("t2b_zs256_ovr", f"{rc['zs_mg4_256']['native']['overall']['auroc']:.4f}"),
+        ])
+        for ck in ["zs_mg4_256", "zs_mg4_448", "zs_mg4_768_fixedmod", "lora_mg4_256", "lora_mg4_448_fixedmod"]:
+            suppl.append((f"st6b_{ck}_ovr", f"{rc[ck]['native']['overall']['auroc']:.4f}"))
+
     return main, suppl, ci_checks_tex
 
 

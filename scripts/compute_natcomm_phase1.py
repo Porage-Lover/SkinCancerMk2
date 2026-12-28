@@ -1214,6 +1214,7 @@ def main() -> int:
             gp = sub["patient_uid"].astype(str).to_numpy()
             sb = sub["p_bin_eq"].to_numpy(float)
             sp = sub["l_mel_probe_eq"].to_numpy(float)
+            sh = sub["l_mel_eq"].to_numpy(float)
             bin_mvb[ck] = {
                 "n_mel": int(ym.sum()),
                 "n_ben": int((ym == 0).sum()),
@@ -1224,14 +1225,32 @@ def main() -> int:
                 "delta_probe_vs_binhead": float(roc_auc_score(ym, sp) - roc_auc_score(ym, sb)),
                 "delong_p": _delong_two_sample_p(ym, sp, sb),
                 "cluster_boot_p": _cluster_boot_p(ym, sp, sb, gp, n_boot=2000, seed=42),
+                "cotrained_head11_lmel_auroc": float(roc_auc_score(ym, sh)),
+                "delta_cotrained_vs_binonly_probe": float(roc_auc_score(ym, sh) - roc_auc_score(ym, sp)),
+                "cotrained_vs_probe_delong_p": _delong_two_sample_p(ym, sh, sp),
+                "cotrained_vs_probe_boot_p": _cluster_boot_p(ym, sh, sp, gp, n_boot=2000, seed=42),
             }
+        # Holm-Bonferroni across all 7 strata for both families
+        keys_7 = list(bin_mvb.keys())
+        dl_p_h = _holm_adjust({k: bin_mvb[k]["delong_p"] for k in keys_7})
+        bt_p_h = _holm_adjust({k: bin_mvb[k]["cluster_boot_p"] for k in keys_7})
+        dl_c_h = _holm_adjust({k: bin_mvb[k]["cotrained_vs_probe_delong_p"] for k in keys_7})
+        bt_c_h = _holm_adjust({k: bin_mvb[k]["cotrained_vs_probe_boot_p"] for k in keys_7})
+        for k in keys_7:
+            bin_mvb[k]["delong_holm_p"] = float(dl_p_h[k])
+            bin_mvb[k]["cluster_boot_holm_p"] = float(bt_p_h[k])
+            bin_mvb[k]["cotrained_vs_probe_delong_holm_p"] = float(dl_c_h[k])
+            bin_mvb[k]["cotrained_vs_probe_boot_holm_p"] = float(bt_c_h[k])
         bin_ablation_out = {
             "available": True,
             "n_test_matched": int(len(te_b)),
             "overall_malignancy_binhead_auroc": float(roc_auc_score(te_b["y_native"], te_b["p_bin_eq"])),
             "overall_malignancy_probe11_auroc": float(roc_auc_score(te_b["y_native"], te_b["p_mal11_probe_eq"])),
+            "tier_a_malignancy_binhead_auroc": float(roc_auc_score(te_b.loc[te_b["source_dataset"].isin(TIER_A_DS), "y_native"], te_b.loc[te_b["source_dataset"].isin(TIER_A_DS), "p_bin_eq"])),
             "tier_b_malignancy_binhead_auroc": float(roc_auc_score(te_b.loc[te_b["source_dataset"].isin(TIER_B_DS), "y_native"], te_b.loc[te_b["source_dataset"].isin(TIER_B_DS), "p_bin_eq"])),
             "tier_b_malignancy_probe11_auroc": float(roc_auc_score(te_b.loc[te_b["source_dataset"].isin(TIER_B_DS), "y_native"], te_b.loc[te_b["source_dataset"].isin(TIER_B_DS), "p_mal11_probe_eq"])),
+            "fst_iv_vi_malignancy_binhead_auroc": float(roc_auc_score(te_b.loc[te_b["fst_clinician"].isin([4, 5, 6]), "y_native"], te_b.loc[te_b["fst_clinician"].isin([4, 5, 6]), "p_bin_eq"])),
+            "acral_malignancy_binhead_auroc": float(roc_auc_score(te_b.loc[te_b["anatomical_domain"].astype(str) == "ACRAL_GLABROUS", "y_native"], te_b.loc[te_b["anatomical_domain"].astype(str) == "ACRAL_GLABROUS", "p_bin_eq"])),
             "melanoma_vs_benign": bin_mvb,
         }
 

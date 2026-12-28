@@ -207,7 +207,7 @@ def generate_fig1_study_design() -> None:
     _box(
         ax, 0.278, 0.315, 0.220, 0.245,
         "Binary vs. 11-Class Subspace",
-        "Primary: Equal-logit binary head\n(749-val T*=0.7413; OOF 0.9557)\nFrozen 11-class melanoma logit\n" + r"$l_{\mathrm{mel}}$ rescues +0.18–0.30 AUROC" + "\nSeverity-weighted risk score " + r"$r_\rho$",
+        "Primary: Equal-logit (T*=0.7413)\nPure binary-only ablation (" + r"$\lambda_{11}=0$" + ")\n+ frozen 11-class linear probe\nCo-trained " + r"$l_{\mathrm{mel}}$" + " rescues +0.18–0.30\nSeverity-weighted risk score " + r"$r_\rho$",
         fc="#FFFFFF", ec=OI["blue"], lw=1.05,
     )
     _box(
@@ -252,8 +252,8 @@ def generate_fig1_study_design() -> None:
     )
     _box(
         ax, 0.776, 0.105, 0.209, 0.145,
-        "Post-Cutoff & Nested Checks",
-        "Post-2025 DDI-2 + MRA-MIDAS audit\nStrict Tier-A → Tier-B conformal\nNested-120 Gemini 3.5 (Suppl.)",
+        "Parity, Post-2025 & Nested",
+        "256/448/768 px & mod.-fix parity\nPost-2025 DDI-2 + MRA-MIDAS audit\nTier-A→B transfer & Gemini (Suppl.)",
         fc="#FFFFFF", ec=OI["gray"], title_size=5.5, body_size=5.0,
     )
 
@@ -304,9 +304,10 @@ def generate_fig2_transfer_melanoma_dca(stats: dict) -> None:
     oa = stats["option_a_v2_stats"]
     t1 = oa["table1_matched_749"]
 
-    # Panel a: Binary-Head Subspace Collapse (binary p_mal vs frozen head_11class l_mel)
+    # Panel a: Two-Level Binary-Head Subspace Collapse (Co-trained binary vs Binary-only λ_11=0 probe vs Co-trained Head-11 l_mel)
     ax_a = fig.add_subplot(gs[0, 0])
     mvb = p1["subspace_collapse"]["melanoma_vs_benign"]
+    bo_mvb = p1.get("binary_only_ablation", {}).get("melanoma_vs_benign", {})
     cohorts_a = [
         ("OVERALL", "All\n(173 m.)"),
         ("TIER_A_INTERNAL", "Tier-A\n(127 m.)"),
@@ -316,9 +317,11 @@ def generate_fig2_transfer_melanoma_dca(stats: dict) -> None:
         ("FST_IV_VI", f"FST IV–VI\n({mvb['FST_IV_VI']['n_mel']} m.)"),
     ]
     xa = np.arange(len(cohorts_a))
-    bw = 0.35
+    bw = 0.26
     b_vals, b_lo, b_hi = [], [], []
+    p_vals, p_lo, p_hi = [], [], []
     h_vals, h_lo, h_hi = [], [], []
+    bo_head_vals = []
     p_hol = []
     for ck, _ in cohorts_a:
         d = mvb[ck]
@@ -331,27 +334,37 @@ def generate_fig2_transfer_melanoma_dca(stats: dict) -> None:
         h_lo.append(max(0.0, hv - d["head11_l_mel_ci"][0]))
         h_hi.append(max(0.0, d["head11_l_mel_ci"][1] - hv))
         p_hol.append(d["cluster_boot_holm_p"])
+        if ck in bo_mvb:
+            pv = bo_mvb[ck]["binonly_probe11_lmel_auroc"]
+            p_vals.append(pv)
+            p_lo.append(max(0.0, pv - bo_mvb[ck]["binonly_probe11_lmel_ci"][0]))
+            p_hi.append(max(0.0, bo_mvb[ck]["binonly_probe11_lmel_ci"][1] - pv))
+            bo_head_vals.append(bo_mvb[ck]["binonly_binhead_auroc"])
 
-    ax_a.bar(xa - bw / 2 - 0.015, b_vals, width=bw, color=OI["orange"], edgecolor="#222222", lw=0.45, label=r"Binary head ($p_{\mathrm{mal}}$)")
-    ax_a.bar(xa + bw / 2 + 0.015, h_vals, width=bw, color=OI["blue"], edgecolor="#222222", lw=0.45, label=r"Frozen 11-class ($l_{\mathrm{mel}}$)")
-    ax_a.errorbar(xa - bw / 2 - 0.015, b_vals, yerr=[b_lo, b_hi], fmt="none", ecolor="#222222", elinewidth=0.7, capsize=1.6, zorder=5)
-    ax_a.errorbar(xa + bw / 2 + 0.015, h_vals, yerr=[h_lo, h_hi], fmt="none", ecolor="#222222", elinewidth=0.7, capsize=1.6, zorder=5)
+    ax_a.bar(xa - bw - 0.01, b_vals, width=bw, color=OI["orange"], edgecolor="#222222", lw=0.4, label=r"Co-tr. binary ($p_{\mathrm{mal}}$)")
+    if p_vals:
+        ax_a.bar(xa, p_vals, width=bw, color=OI["sky"], edgecolor="#222222", lw=0.4, label=r"Bin.-only ($\lambda_{11}=0$) probe")
+        ax_a.errorbar(xa, p_vals, yerr=[p_lo, p_hi], fmt="none", ecolor="#222222", elinewidth=0.6, capsize=1.3, zorder=5)
+        ax_a.scatter(xa - bw - 0.01, bo_head_vals, marker="D", s=11, color="#FFFFFF", edgecolor="#222222", lw=0.65, zorder=7, label=r"Bin.-only head ($\lambda_{11}=0$)")
+    ax_a.bar(xa + bw + 0.01, h_vals, width=bw, color=OI["blue"], edgecolor="#222222", lw=0.4, label=r"Co-tr. Head-11 ($l_{\mathrm{mel}}$)")
+    ax_a.errorbar(xa - bw - 0.01, b_vals, yerr=[b_lo, b_hi], fmt="none", ecolor="#222222", elinewidth=0.6, capsize=1.3, zorder=5)
+    ax_a.errorbar(xa + bw + 0.01, h_vals, yerr=[h_lo, h_hi], fmt="none", ecolor="#222222", elinewidth=0.6, capsize=1.3, zorder=5)
     for i, (bv, hv, hhi, hp) in enumerate(zip(b_vals, h_vals, h_hi, p_hol)):
         star = "*" if hp < 0.05 else ""
-        ax_a.text(i + bw / 2 + 0.015, min(0.995, hv + hhi + 0.018), f"+{hv - bv:.2f}{star}", ha="center", va="bottom", fontsize=4.9, fontweight="bold", color=OI["blue"])
+        ax_a.text(i + bw + 0.01, min(0.995, hv + hhi + 0.015), f"+{hv - bv:.2f}{star}", ha="center", va="bottom", fontsize=4.6, fontweight="bold", color=OI["blue"])
     ax_a.axhline(0.5, color="#888888", lw=0.65, ls=":")
     ax_a.set_xticks(xa, [c[1] for c in cohorts_a], fontsize=5.0)
     ax_a.set_ylabel("Melanoma vs. benign AUROC", fontsize=6.0)
-    ax_a.set_ylim(0.18, 1.16)
+    ax_a.set_ylim(0.14, 1.18)
     ax_a.set_yticks([0.2, 0.4, 0.6, 0.8, 1.0])
     ax_a.grid(axis="y", color="#EAEAEA", lw=0.5)
     ax_a.text(
-        0.50, 0.97, "* Cluster-boot Holm P < 0.05 (zero retraining)",
-        transform=ax_a.transAxes, ha="center", va="top", fontsize=4.9, color=OI["gray"],
-        bbox=dict(boxstyle="round,pad=0.14", facecolor="#FFFFFF", edgecolor=OI["light_gray"], lw=0.4),
+        0.50, 0.97, r"Pure binary-only ($\lambda_{11}=0$) collapses externally; * boot Holm P<0.05",
+        transform=ax_a.transAxes, ha="center", va="top", fontsize=4.5, color=OI["gray"],
+        bbox=dict(boxstyle="round,pad=0.12", facecolor="#FFFFFF", edgecolor=OI["light_gray"], lw=0.4),
     )
-    ax_a.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.50, 1.01), fontsize=5.0, columnspacing=0.6)
-    ax_a.set_title("a", loc="left", fontweight="bold", fontsize=9, x=-0.13, y=1.12)
+    ax_a.legend(frameon=False, ncol=2, loc="lower center", bbox_to_anchor=(0.50, 1.005), fontsize=4.5, columnspacing=0.45, handletextpad=0.3)
+    ax_a.set_title("a", loc="left", fontweight="bold", fontsize=9, x=-0.13, y=1.15)
     ax_a.spines["top"].set_visible(False)
     ax_a.spines["right"].set_visible(False)
 

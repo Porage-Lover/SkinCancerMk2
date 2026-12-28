@@ -840,13 +840,43 @@ def main() -> int:
     res_pq = P2_DIR / "vlm500_medgemma4b_res_mod_parity.parquet"
     if res_pq.exists():
         rdf = pd.read_parquet(res_pq)
-        res_out: dict[str, Any] = {"available": True, "conditions": {}}
+        res_out: dict[str, Any] = {"available": True, "conditions": {}, "paired_tests": {}}
+        cond_scores: dict[str, np.ndarray] = {}
+        all_m = np.ones(len(y_native), dtype=bool)
         for cname, g in rdf.groupby("condition"):
             sc = g.set_index("lesion_uid").loc[uids, "p_mal"].to_numpy(float)
+            cond_scores[str(cname)] = sc
             res_out["conditions"][str(cname)] = {
                 "native": _eval_model_subgroups(sc, y_native, pids, subgroups),
                 "paired139_auroc": float(roc_auc_score(y_native[subgroups["paired"]], sc[subgroups["paired"]])),
                 "split_conformal_5fold": split_conformal_5fold(sc, y_native, pids, subgroups),
+                "strict_tierA_to_tierB": split_conformal_tierA_to_tierB(sc, y_native, subgroups["tier_a"], subgroups["tier_b"]),
+            }
+        # Paired tests for resolution & modality-string controls
+        p_specs = []
+        if "lora_mg4_448_fixedmod" in cond_scores:
+            p_specs.extend([
+                ("lora_448_fixedmod_vs_orig448_overall", cond_scores["lora_mg4_448_fixedmod"], s_lora, all_m),
+                ("lora_448_fixedmod_vs_orig448_tier_b", cond_scores["lora_mg4_448_fixedmod"], s_lora, subgroups["tier_b"]),
+                ("head11_rho1_vs_lora_448_fixedmod_overall", s_h11, cond_scores["lora_mg4_448_fixedmod"], all_m),
+                ("head11_rho1_vs_lora_448_fixedmod_tier_b", s_h11, cond_scores["lora_mg4_448_fixedmod"], subgroups["tier_b"]),
+                ("zs_dermlip_vs_lora_448_fixedmod_fst_iv_vi", s_zs_dl, cond_scores["lora_mg4_448_fixedmod"], subgroups["fst_iv_vi"]),
+            ])
+        if "lora_mg4_256" in cond_scores:
+            p_specs.append(("lora_256_vs_orig448_overall", cond_scores["lora_mg4_256"], s_lora, all_m))
+        if "zs_mg4_768_fixedmod" in cond_scores:
+            p_specs.append(("zs_768_fixedmod_vs_orig768_overall", cond_scores["zs_mg4_768_fixedmod"], s_mg4_zs, all_m))
+            p_specs.append(("zs_768_fixedmod_vs_orig768_paired139", cond_scores["zs_mg4_768_fixedmod"], s_mg4_zs, subgroups["paired"]))
+        for k_t, sa, sb, m_t in p_specs:
+            ym, pm = y_native[m_t], pids[m_t]
+            a_m, b_m = sa[m_t], sb[m_t]
+            _, _, _, bp = paired_cluster_boot_p(ym, a_m, b_m, pm, n_boot=2000, seed=42)
+            res_out["paired_tests"][k_t] = {
+                "auc_a": float(roc_auc_score(ym, a_m)),
+                "auc_b": float(roc_auc_score(ym, b_m)),
+                "delta": float(roc_auc_score(ym, a_m) - roc_auc_score(ym, b_m)),
+                "delong_p": float(paired_delong_p(ym, a_m, b_m)),
+                "boot_p": float(bp),
             }
         results["medgemma4b_res_mod_parity_2b"] = res_out
     else:

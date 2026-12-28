@@ -332,6 +332,51 @@ Exact $S_{(k)}$ vs.\ $S_{(k+1)}$ & BALD $\alpha_{\mathrm{fn}} = 0.05$ (DFM / Eq.
 \end{table}
 
 \clearpage
+\begin{table}[!htbp]
+\centering
+\renewcommand{\tablename}{Supplementary Table}
+\caption{\textbf{Controlled causal ablations: Pure binary-only Rank-16 LoRA ($\lambda_{11} = 0, \lambda_{\mathrm{cons}} = 0$) representation-versus-readout decomposition (Panel a, $N = 2,238$) and MedGemma-4B-IT resolution (256/448/768\,px) and view-accurate modality-string parity controls (Panel b, $N = 500$, strict native CUDA bfloat16).}}
+\scriptsize
+\renewcommand{\arraystretch}{0.82}
+\setlength{\tabcolsep}{0.45pt}
+\begin{tabular}{@{}l c c c c c c@{}}
+\toprule
+\multicolumn{7}{@{}l}{\textbf{a. Pure binary-only 3-backbone LoRA ($\lambda_{11}=0$; mal.\ AUROC 0.8710, TB 0.8102, Acr.\ 0.9145) vs.\ Head-11}} \\
+\midrule
+\textbf{Stratum (M/B)} & \textbf{Bin.-only H (CI)} & \textbf{Bin.-only Pr.\ (CI)} & \textbf{$\Delta$ Pr.\ (DL/Bt H.$P$)} & \textbf{Co-tr.\ $l_{\mathrm{mel}}$} & \textbf{$\Delta$ Co-tr.} & \textbf{DL/Bt H.$P$} \\
+\midrule
+\textbf{Overall (173/1116)} & 0.6730 (.63--.72) & 0.7367 (.69--.78) & $+0.064$ (\textbf{$<10^{-13}$/.007}) & \textbf{0.8294} & \textbf{$+0.093$} & \textbf{.0002/.007} \\
+Tier-A (127/333) & 0.8176 (.77--.86) & 0.8603 (.82--.90) & $+0.043$ (\textbf{$<10^{-4}$/.007}) & \textbf{0.8758} & $+0.016$ & .875/.860 \\
+\textbf{Tier-B (46/783)} & 0.5031 (.41--.59) & 0.5361 (.44--.62) & $+0.033$ (.171/.200) & \textbf{0.6918} & \textbf{$+0.156$} & \textbf{.0295}/.060 \\
+\textbf{Clinical (16/542)} & 0.4390 (.29--.59) & 0.4979 (.36--.64) & $+0.059$ (.171/.200) & \textbf{0.7402} & \textbf{$+0.242$} & \textbf{.0171}/.054 \\
+FST I--III (36/468) & 0.5222 (.42--.62) & 0.5634 (.46--.67) & $+0.041$ (.124/.145) & \textbf{0.7122} & $+0.149$ & .078/.148 \\
+FST IV--VI (6/176) & 0.3892 (.15--.64) & 0.4602 (.20--.72) & $+0.071$ (.171/.200) & 0.6600 & $+0.200$ & .339/.381 \\
+Acral (24/88) & \textbf{0.9115 (.83--.98)} & 0.8977 (.79--.99) & $-0.014$ (.715/.745) & 0.8594 & $-0.038$ & .875/.860 \\
+\bottomrule
+\end{tabular}
+
+\vspace{6pt}
+\setlength{\tabcolsep}{1.15pt}
+\begin{tabular}{@{}l c c c c c c c@{}}
+\toprule
+\multicolumn{8}{@{}l}{\textbf{b. MedGemma-4B-IT resolution (256/448/768\,px) and view-accurate modality-string parity controls ($N = 500$)}} \\
+\midrule
+\textbf{Condition} & \textbf{VLM-500 (95\% CI)} & \textbf{Tier-A} & \textbf{Tier-B} & \textbf{IV--VI} & \textbf{Acral} & \textbf{P139} & \textbf{5f Sp./Ab. | Ext.\ TB} \\
+\midrule
+ZS MG-4B (orig.\ 768) & 0.6860 (0.635--0.737) & 0.7396 & 0.6639 & 0.6454 & 0.7500 & 0.5104 & 8.1/71.0 | 95.2/1.2 \\
+ZS MG-4B (768, mod.-fix) & 0.6860 (0.635--0.737) & 0.7342 & 0.6688 & 0.6494 & 0.7550 & 0.5244 & 7.5/72.2 | 98.4/1.2 \\
+ZS MG-4B (448\,px) & 0.6906 (0.639--0.740) & 0.7640 & 0.6593 & 0.6400 & 0.7836 & 0.5317 & 9.3/70.8 | 95.2/2.1 \\
+ZS MG-4B (256$\times$256) & 0.6922 (0.641--0.740) & 0.7821 & 0.6610 & 0.6528 & 0.7814 & 0.5371 & 10.7/68.6 | 96.8/2.5 \\
+\midrule
+LoRA MG-4B (orig.\ 448) & 0.8073 (0.762--0.848) & \textbf{0.9541} & 0.6784 & 0.6676 & \textbf{0.9095} & \textbf{0.8285} & 25.2/52.0 | 84.1/28.7 \\
+LoRA MG-4B (256$\times$256) & 0.8063 (0.762--0.847) & 0.9496 & 0.6755 & 0.6627 & 0.8977 & 0.8213 & 23.5/53.8 | 87.3/27.1 \\
+\textbf{LoRA MG-4B (448, mod.-fix)} & \textbf{0.8322 (0.790--0.871)} & 0.9442 & \textbf{0.6995} & 0.6744 & 0.9018 & 0.8252 & \textbf{27.5/48.6} | 87.3/20.0 \\
+\bottomrule
+\multicolumn{8}{@{}p{0.94\textwidth}}{\scriptsize Paired tests (DeLong / 2,000-resample cluster bootstrap): LoRA 448 mod.-fix vs.\ orig.\ 448: overall $+0.0250$ ($P = 0.0001 / 0.0010$), Tier-B $+0.0212$ ($P = 0.0117 / 0.0090$). LoRA 256 vs.\ orig.\ 448: $-0.0010$ ($P = 0.7847 / 0.7936$). Head-11 ($\rho=1$, 0.8603) vs.\ LoRA 448 mod.-fix: overall $+0.0281$ ($P = 0.0294 / 0.0320$), Tier-B $+0.0395$ ($P = 0.1822 / 0.1729$). ZS DermLIP (0.7581) vs.\ LoRA 448 mod.-fix FST IV--VI (0.6744): $+0.0837$ ($P = 0.0814 / 0.0700$). ZS 768 mod.-fix vs.\ orig.\ 768: overall $\Delta = 0.0000$ ($P = 1.00 / 0.988$), Paired-139 $+0.0140$ ($P = 0.1957 / 0.2129$).}
+\end{tabular}
+\end{table}
+
+\clearpage
 \section*{Official Item-by-Item Reporting Checklists}
 
 {\raggedright Complete item-by-item mapping of the main manuscript and Supplementary Information against \textbf{TRIPOD+AI} (Collins et al., \textit{BMJ} 385, e078378, 2024; 27 items), \textbf{STARD-AI} (Sounderajah et al., \textit{Nature Medicine} 31, 3283--3289, 2025; 30 items) and \textbf{TRIPOD-LLM} (Gallifant et al., \textit{Nature Medicine} 31, 60--69, 2025; 19 items).\par}
