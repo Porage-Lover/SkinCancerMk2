@@ -280,7 +280,8 @@ def run_binary_ablation(
         eval_df = df[df["split"].isin(["train", "val", "cal", "test"])].copy()
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    mel_idx = int(DX11_TO_INDEX[next(k for k in DX11_TO_INDEX if k.value == "MEL")])
+    val_to_idx = {str(k.value).strip().lower(): int(v) for k, v in DX11_TO_INDEX.items()}
+    mel_idx = int(val_to_idx["mel"])
     mal11_indices = list(MALIGNANT_11_INDICES)
     per_bb_frames: dict[str, pd.DataFrame] = {}
 
@@ -437,17 +438,19 @@ def run_binary_ablation(
 
         # Fit post-hoc 11-class linear probe STRICTLY on Tier-A split=='train' frozen z_joint!
         y11_all = np.array([
-            DX11_TO_INDEX[next(k for k in DX11_TO_INDEX if k.value == str(v))]
-            if (pd.notna(v) and str(v) in {k.value for k in DX11_TO_INDEX})
+            val_to_idx[str(v).strip().lower()]
+            if (pd.notna(v) and str(v).strip().lower() in val_to_idx)
             else -1
             for v in eval_df["dx_11class"]
         ])
         tr_mask = (eval_df["split"].to_numpy() == "train") & (y11_all >= 0)
-        assert tr_mask.sum() >= (10 if limit else 4000)
+        assert tr_mask.sum() >= (4 if limit else 4000), f"Too few labeled train rows for 11-class probe: {tr_mask.sum()}"
         probe = LogisticRegression(C=1.0, max_iter=2000, random_state=seed)
         probe.fit(z_arr[tr_mask], y11_all[tr_mask])
         probe_logits = probe.decision_function(z_arr)
         probe_classes = list(probe.classes_)
+        if probe_logits.ndim == 1:
+            probe_logits = np.stack([-probe_logits, probe_logits], axis=1)
         # Map to full 11-class logit matrix
         full_probe_logits = np.full((len(eval_df), 11), -20.0, dtype=np.float64)
         for ci, cls_id in enumerate(probe_classes):
@@ -470,6 +473,7 @@ def run_binary_ablation(
             "split": eval_df["split"].astype(str).to_numpy(),
             "source_dataset": eval_df["source_dataset"].astype(str).to_numpy(),
             "malignancy_binary": eval_df["malignancy_binary"].to_numpy().astype(int),
+            "is_val_clean": v_mask.astype(bool),
             f"bin_logit_{bb_name}": bin_logit_diff,
             f"p_bin_{bb_name}": expit(bin_logit_diff / t_bin),
             f"t_bin_{bb_name}": float(t_bin),
@@ -485,7 +489,7 @@ def run_binary_ablation(
             torch.cuda.empty_cache()
 
     # Merge all backbones and compute equal-logit ensemble
-    base_cols = ["lesion_uid", "split", "source_dataset", "malignancy_binary"]
+    base_cols = ["lesion_uid", "split", "source_dataset", "malignancy_binary", "is_val_clean"]
     merged = per_bb_frames[backbones[0]].copy()
     for bb_name in backbones[1:]:
         extra = [c for c in per_bb_frames[bb_name].columns if c not in base_cols]
@@ -496,12 +500,14 @@ def run_binary_ablation(
     eq_l_mel_probe = np.mean([merged[f"l_mel_probe_{b}"].to_numpy() for b in backbones], axis=0)
     eq_p_mal11_probe = np.mean([merged[f"p_mal11_probe_{b}"].to_numpy() for b in backbones], axis=0)
 
-    v_mask = merged["split"].to_numpy() == "val"
+    v_mask = merged["is_val_clean"].to_numpy().astype(bool)
     t_eq = _fit_temp_1d(eq_bin_logit[v_mask], merged.loc[v_mask, "malignancy_binary"].to_numpy().astype(float)) if v_mask.sum() >= 10 else 1.0
     merged["bin_logit_eq"] = eq_bin_logit
     merged["p_bin_eq"] = expit(eq_bin_logit / t_eq)
+    merged["t_bin_eq"] = float(t_eq)
     merged["l_mel_probe_eq"] = eq_l_mel_probe
     merged["p_mal11_probe_eq"] = eq_p_mal11_probe
+    merged = merged.drop(columns=["is_val_clean"])
 
     if limit is None:
         final_p = out_dir / "binary_only_ablation_predictions.parquet"
