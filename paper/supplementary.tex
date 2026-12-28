@@ -11,7 +11,7 @@
 \usepackage[hidelinks]{hyperref}
 
 \title{\Large\bfseries Supplementary Information\\[4pt]
-\large Limits of conformal shift adaptation and vision-language scaling in dermatology triage}
+\large Binary-head subspace collapse, conformal refusal bounds, and vision-language uncertainty in dermatology triage}
 \author{First Author$^{1}$ and Senior Author$^{1,*}$\\[2pt]
 \small $^{1}$Department of [Institution], [City], [Country].}
 \date{}
@@ -25,9 +25,9 @@
 \centering
 \renewcommand{\tablename}{Supplementary Table}
 \setcounter{table}{0}
-\caption{\textbf{Complete five-model by six-cohort discrimination, calibration (including Brier score) and strict per-archive local site-calibrated Mondrian conformal metrics ($N = 2,238$ held-out test lesions).} All encoders and ensembles underwent uniform post-hoc scalar temperature scaling from true unscaled raw logits on the exact same 749 biopsy-proven internal validation lesions (equal-logit primary $T^{*} = 0.7413$; standalone DermFM-Zero $0.7699$, DermLIP-PanDerm $0.9123$, DINOv2 $0.7836$). Conformal thresholds were fit independently per archive (50\% of each external Tier-B archive; 50\% of held-out evaluation [15\% of total] per Tier-A archive) via exact Vovk quantiles $S_{(k)}$ with exact finite-sample clamping ($k > n_{g,y} \Rightarrow q_{g,y} = 1.0$) and zero cross-clinic pooling.}
+\caption{\textbf{Complete five-model by six-cohort discrimination, calibration (including Brier score), per-archive conformal triage and harmonized seven-archive endpoint sensitivity ($N = 2,238$ held-out test lesions).} Panel \textbf{a} details all encoders and ensembles under matched 749-row validation temperature scaling ($T^{*} = 0.7413$ equal-logit, $0.7699$ DermFM-Zero, $0.9123$ DermLIP-PanDerm, $0.7836$ DINOv2). Panel \textbf{b} compares binary $p_{\mathrm{mal}}$ versus the frozen 11-class head ($P_{11}(\mathrm{mal})$ and severity-weighted $r_{\rho=3}$) across native, harmonized AK-positive (AK = 1) and harmonized invasive-only (AK = 0) endpoints.}
 \scriptsize
-\renewcommand{\arraystretch}{0.82}
+\renewcommand{\arraystretch}{0.80}
 \setlength{\tabcolsep}{1.35pt}
 \begin{tabular}{@{}l l c c c c c c c@{\hspace{5pt}} c c c@{}}
 \toprule
@@ -53,23 +53,23 @@ Tier-B & DermFM-Zero & 0.7975 (0.7666--0.8270) & 0.5935 & 0.445 & $-2.292$ & 0.6
 & \textbf{Equal-logit} & \textbf{0.8151 (0.7827--0.8430)} & \textbf{0.6577} & \textbf{0.528} & \textbf{$-2.060$} & \textbf{0.603} & \textbf{0.2340} & \textbf{0.2194} & \textbf{95.22 (17)} & \textbf{19.92 (156)} & \textbf{49.87} \\
 & Val.\ stack & 0.8129 (0.7826--0.8412) & 0.6364 & 0.503 & $-2.456$ & 0.576 & 0.2497 & 0.2304 & 95.22 (17) & 19.67 (154) & 50.22 \\
 \midrule
-FST I--III & DermFM-Zero & 0.8375 (0.8089--0.8651) & 0.7371 & 0.577 & $-1.777$ & 0.763 & 0.1950 & 0.1561 & 97.09 (12) & 25.43 (119) & 41.93 \\
-(880; & DermLIP & 0.8359 (0.8062--0.8647) & 0.7651 & 0.583 & $-1.441$ & 0.774 & 0.2039 & 0.1708 & 97.09 (12) & 23.50 (110) & 41.70 \\
-412 m.) & DINOv2 & 0.8011 (0.7694--0.8326) & 0.7203 & 0.572 & $-1.784$ & 0.707 & 0.2425 & 0.2119 & 95.15 (20) & 23.72 (111) & 43.18 \\
-& \textbf{Equal-logit} & \textbf{0.8550 (0.8272--0.8824)} & \textbf{0.7908} & \textbf{0.630} & \textbf{$-1.745$} & \textbf{0.745} & \textbf{0.1993} & \textbf{0.1753} & \textbf{95.63 (18)} & \textbf{30.98 (145)} & \textbf{34.43} \\
-& Val.\ stack & 0.8537 (0.8274--0.8806) & 0.7759 & 0.624 & $-2.041$ & 0.728 & 0.2026 & 0.1752 & 96.12 (16) & 30.13 (141) & 34.43 \\
+FST I--III & Equal-logit & 0.8550 (0.8272--0.8824) & 0.7908 & 0.630 & $-1.745$ & 0.745 & 0.1993 & 0.1753 & 95.63 (18) & 30.98 (145) & 34.43 \\
+FST IV--VI & Equal-logit & 0.7219 (0.6280--0.8020) & 0.4640 & 0.398 & $-1.942$ & 0.476 & 0.2323 & 0.2239 & 100.00 (0) & 1.14 (2) & 74.31 \\
+Acral & Equal-logit & 0.8632 (0.7255--0.9765) & 0.8479 & 1.046 & $+0.424$ & 1.134 & 0.0653 & 0.0510 & 96.00 (1) & 61.36 (54) & 16.81 \\
+\bottomrule
+\end{tabular}
+
+\vspace{4pt}
+\setlength{\tabcolsep}{1.5pt}
+\begin{tabular}{@{}l c c c c c c@{}}
+\toprule
+\multicolumn{7}{@{}l}{\textbf{b. Harmonized endpoints: Binary $p_{\mathrm{mal}}$ vs.\ frozen 11-class $P_{11}(\mathrm{mal})$ and $r_{\rho=3}$ ($N = 2,238$)}} \\
 \midrule
-FST IV--VI & DermFM-Zero & 0.7213 (0.6228--0.8055) & 0.4516 & 0.314 & $-2.713$ & 0.454 & 0.2667 & 0.2555 & 100.00 (0) & 1.14 (2) & 74.77 \\
-(218; & DermLIP & 0.6761 (0.5849--0.7555) & 0.3584 & 0.252 & $-2.120$ & 0.490 & 0.2714 & 0.2692 & 100.00 (0) & 4.55 (8) & 77.06 \\
-42 m.) & DINOv2 & 0.6698 (0.5783--0.7559) & 0.3791 & 0.258 & $-2.344$ & 0.446 & 0.2872 & 0.2733 & 100.00 (0) & 0.00 (0) & 79.36 \\
-& \textbf{Equal-logit} & \textbf{0.7219 (0.6280--0.8020)} & \textbf{0.4640} & \textbf{0.398} & \textbf{$-1.942$} & \textbf{0.476} & \textbf{0.2323} & \textbf{0.2239} & \textbf{100.00 (0)} & \textbf{1.14 (2)} & \textbf{74.31} \\
-& Val.\ stack & 0.7279 (0.6295--0.8113) & 0.4551 & 0.375 & $-2.608$ & 0.422 & 0.2666 & 0.2714 & 100.00 (0) & 0.00 (0) & 77.06 \\
+\textbf{Endpoint} & \textbf{M7 Bin.} & \textbf{M7 H11} & \textbf{Ov.\ Bin.} & \textbf{Ov.\ H11 / $r_{3}$} & \textbf{TB Bin./H11} & \textbf{Boot $P$} \\
 \midrule
-Acral & DermFM-Zero & 0.8932 (0.7707--0.9854) & 0.8777 & 1.271 & $+0.301$ & 1.093 & 0.0533 & 0.0404 & 96.00 (1) & 31.82 (28) & 40.71 \\
-(113; & DermLIP & 0.8541 (0.7174--0.9663) & 0.8302 & 0.948 & $+0.329$ & 1.107 & 0.0769 & 0.0502 & 92.00 (2) & 67.05 (59) & 23.01 \\
-25 m.) & DINOv2 & 0.8136 (0.6546--0.9402) & 0.7168 & 1.031 & $+0.002$ & 1.001 & 0.0787 & 0.0661 & 100.00 (0) & 4.55 (4) & 63.72 \\
-& \textbf{Equal-logit} & \textbf{0.8632 (0.7255--0.9765)} & \textbf{0.8479} & \textbf{1.046} & \textbf{$+0.424$} & \textbf{1.134} & \textbf{0.0653} & \textbf{0.0510} & \textbf{96.00 (1)} & \textbf{61.36 (54)} & \textbf{16.81} \\
-& Val.\ stack & 0.8795 (0.7509--0.9807) & 0.8657 & 1.257 & $-0.001$ & 1.000 & 0.0561 & 0.0343 & 96.00 (1) & 55.68 (49) & 21.24 \\
+Native published & 0.8560 & 0.8581 & 0.8671 & \textbf{0.8829 / 0.8859} & 0.8151 / 0.8143 & 0.0010 \\
+Harmonized AK = 1 (all AK+) & 0.8610 & 0.8634 & 0.8702 & \textbf{0.8853 / 0.8883} & 0.8194 / 0.8191 & 0.0010 \\
+\textbf{Harmonized AK = 0 (invasive only)} & 0.8011 & \textbf{0.8311} & 0.8251 & \textbf{0.8699 / 0.8682} & 0.7828 / 0.7722 & 0.0010 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -77,45 +77,42 @@ Acral & DermFM-Zero & 0.8932 (0.7707--0.9854) & 0.8777 & 1.271 & $+0.301$ & 1.09
 \begin{table}[!htbp]
 \centering
 \renewcommand{\tablename}{Supplementary Table}
-\caption{\textbf{Per-archive held-out test discrimination and strict per-archive local site-calibrated conformal performance (50\% of Tier-B archives; 50\% of Tier-A held-out evaluation [15\% of total]), melanoma-floor isolation sensitivity, AK-harmonization sensitivity and 746-row overlap-free internal validation check.} Panel \textbf{a} disaggregates primary equal-logit averaging across all seven test archives alongside DermFM-Zero AUROC. Panel \textbf{b} contrasts three melanoma-floor isolation scopes on primary equal-logit: pooled 7-archive ($n = 184$ cal.\ mel.), leak-free Tier-A-only ($n = 127$ cal.\ mel., 0 external mel.), and strict per-archive local melanoma floors (where PAD-UFES-20 [$n = 5$], DDI [$n = 7$] and DDI-2 [$n = 3$] clamp to $q_{1,\mathrm{mel}} = 1.0$). Panels \textbf{c--d} report AK-harmonization and 746-row validation overlap checks.}
+\caption{\textbf{Per-archive test performance, patient-cluster conformal verification (Cluster-Max vs.\ 100-draw Dunn), melanoma-floor isolation, MILK10k optical tone proxy, 2\% primary-care spectrum-shift DCA and 746-row overlap sensitivity.}}
 \scriptsize
-\setlength{\tabcolsep}{1.6pt}
+\setlength{\tabcolsep}{1.2pt}
 \begin{tabular}{@{}l c c c c c c c@{}}
 \toprule
-\multicolumn{8}{@{}l}{\textbf{a. Per-archive held-out test AUROC and strict per-archive site-calibrated conformal triage ($N = 2,238$)}} \\
+\multicolumn{8}{@{}l}{\textbf{a. Per-archive held-out test AUROC (Binary vs.\ Head-11) and strict per-archive conformal triage ($N = 2,238$)}} \\
 \midrule
-\textbf{Archive (Tier)} & \textbf{Test $N$} & \textbf{Mal.} & \textbf{Eq.-logit} & \textbf{DermFM} & \textbf{Sens.\ (FN)} & \textbf{Spec.\ (TN)} & \textbf{Abst.\ (\%)} \\
+\textbf{Archive (Tier)} & \textbf{Test $N$} & \textbf{Mal.} & \textbf{Eq.-logit} & \textbf{Head-11} & \textbf{Sens.\ (FN)} & \textbf{Spec.\ (TN)} & \textbf{Abst.\ (\%)} \\
 \midrule
-MILK10k (Tier A) & 758 & 559 & 0.8911 & 0.8925 & 96.06 (22) & 61.81 (123) & 22.43 \\
-BALD (Tier A) & 99 & 21 & 0.9469 & 0.9524 & 95.24 (1) & 69.23 (54) & 5.05 \\
-Derm7pt (Tier A) & 94 & 45 & 0.9011 & 0.8961 & 93.33 (3) & 57.14 (28) & 23.40 \\
-PAD-UFES-20 (Tier A) & 148 & 141 & 0.9656 & 0.9504 & 98.58 (2) & 57.14 (4) & 6.76 \\
-MRA-MIDAS (Tier B) & 486 & 235 & 0.8459 & 0.8363 & 96.17 (9) & 39.04 (98) & 30.66 \\
-DDI (Tier B) & 328 & 86 & 0.7111 & 0.7096 & 90.70 (8) & 23.97 (58) & 48.78 \\
-DDI-2 (Tier B) & 325 & 35 & 0.7300 & 0.7242 & 100.00 (0) & 0.00 (0) & 79.69 \\
+MILK10k (Tier A) & 758 & 559 & 0.8911 & 0.9041 & 96.06 (22) & 61.81 (123) & 22.43 \\
+BALD (Tier A) & 99 & 21 & 0.9469 & 0.9475 & 95.24 (1) & 69.23 (54) & 5.05 \\
+Derm7pt (Tier A) & 94 & 45 & 0.9011 & 0.8984 & 93.33 (3) & 57.14 (28) & 23.40 \\
+PAD-UFES-20 (Tier A) & 148 & 141 & 0.9656 & 0.9716 & 98.58 (2) & 57.14 (4) & 6.76 \\
+MRA-MIDAS (Tier B) & 486 & 235 & 0.8459 & 0.8298 & 96.17 (9) & 39.04 (98) & 30.66 \\
+DDI (Tier B) & 328 & 86 & 0.7111 & 0.7213 & 90.70 (8) & 23.97 (58) & 48.78 \\
+DDI-2 (Tier B) & 325 & 35 & 0.7300 & 0.7429 & 100.00 (0) & 0.00 (0) & 79.69 \\
 \midrule
-\multicolumn{8}{@{}l}{\textbf{b. Melanoma-floor isolation sensitivity on primary equal-logit ($n = 173$ test mel.; $n = 46$ Tier-B mel.)}} \\
+\multicolumn{8}{@{}l}{\textbf{b. Patient-cluster conformal (100-draw Dunn vs.\ Cluster-Max) \& melanoma-floor isolation}} \\
 \midrule
-\textbf{Melanoma-floor scope} & \textbf{Cal.\ mel.} & \textbf{$q_{1,\mathrm{mel}}$} & \textbf{All mel.\ (\%)} & \textbf{Tier-B mel.\ (\%)} & \textbf{Ov.\ Spec.} & \textbf{Tier-B Spec.} & \textbf{Ov.\ RB} \\
+\textbf{Method / scope} & \textbf{Ov.\ Sens.} & \textbf{Ov.\ Spec.} & \textbf{TB Sens.} & \textbf{TB Spec.} & \textbf{All Mel.} & \textbf{TB Mel.} & \textbf{Scope} \\
 \midrule
-Pooled 7-archive (Table 1) & 184 & 0.9509 & 94.22 (163/173) & 91.30 (42/46) & 17.65 & 9.83 & 90.71 \\
-Tier-A only (leak-free) & 127 & 0.9386 & 89.60 (155/173) & 82.61 (38/46) & 22.13 & 13.41 & 88.07 \\
-Strict per-archive local & 3--60/site & 0.938--1.0 & 93.64 (162/173) & 97.83 (45/46) & 15.14 & 3.58 & 91.96 \\
+Binary base (100-draw) & $96.12 \pm 0.04$ & $32.12 \pm 0.14$ & $95.65 \pm 0.14$ & $19.09 \pm 0.19$ & $80.64 \pm 0.29$ & --- & Per-arch. \\
+Head-11 CRC (100-draw) & \textbf{98.93 $\pm$ 0.00} & \textbf{18.26 $\pm$ 0.42} & \textbf{99.44 $\pm$ 0.00} & $4.44 \pm 0.60$ & \textbf{94.80 $\pm$ 0.00} & \textbf{97.83} & Per-arch. \\
+Pooled 7-arch.\ floor & 99.02 & 17.65 & 98.88 & 9.83 & 94.22 & 91.30 & Cross-site \\
+Tier-A-only floor & 97.68 & 22.13 & 97.47 & 13.41 & 89.60 & 82.61 & Leak-free \\
+Strict per-arch.\ floor & 98.66 & 15.14 & 99.72 & 3.58 & 93.64 & 97.83 & Clamps 3 \\
 \midrule
-\multicolumn{8}{@{}l}{\textbf{c. AK-harmonization sensitivity (native published AK = 0 vs.\ MILK10k-harmonized AK = 1)}} \\
+\multicolumn{8}{@{}l}{\textbf{c. MILK10k optical proxy ($n = 758$) \& 2\% primary-care spectrum-shift DCA}} \\
 \midrule
-\textbf{Cohort} & \textbf{AK rec.} & \multicolumn{2}{c}{\textbf{Eq.-logit native}} & \multicolumn{2}{c}{\textbf{Eq.-logit AK = 1}} & \multicolumn{2}{c}{\textbf{DermFM AK = 1}} \\
+\textbf{MILK10k tone ($n$; mal.)} & \multicolumn{2}{c}{\textbf{Binary AUROC}} & \multicolumn{2}{c}{\textbf{Head-11 AUROC}} & \textbf{2\% DCA ($p_{t}$)} & \textbf{Base NB} & \textbf{CRC NB} \\
 \midrule
-DDI ($n = 328$) & 3 (4 all) & \multicolumn{2}{c}{0.7111} & \multicolumn{2}{c}{0.7231} & \multicolumn{2}{c}{0.7172} \\
-DDI-2 ($n = 325$) & 6 (19 all) & \multicolumn{2}{c}{0.7300} & \multicolumn{2}{c}{0.7536} & \multicolumn{2}{c}{0.7549} \\
-Tier-B External ($n = 1,139$) & 9 & \multicolumn{2}{c}{0.8151} & \multicolumn{2}{c}{0.8194} & \multicolumn{2}{c}{0.8027} \\
+Tone 1 (15) / Tone 2 (70) & \multicolumn{2}{c}{0.8800 / 0.8718} & \multicolumn{2}{c}{0.8800 / 0.8983} & $p_{t}=0.02$ ($1.0\times$) & $+0.0056$ & $+0.0033$ \\
+Tone 3 (475) / Tone 4 (149) & \multicolumn{2}{c}{0.8731 / \textbf{0.9697}} & \multicolumn{2}{c}{0.8965 / \textbf{0.9674}} & $p_{t}=0.02$ ($2.0\times$) & $+0.0120$ & $+0.0068$ \\
+Tone 5 (49; 36 mal.) & \multicolumn{2}{c}{\textbf{0.8162}} & \multicolumn{2}{c}{0.7991} & $p_{t}=0.05$ break-even & 62.7\% sp. & 61.6\% sp. \\
 \midrule
-\multicolumn{8}{@{}l}{\textbf{d. Internal validation overlap-exclusion sensitivity ($n = 749$ vs.\ $n = 746$)}} \\
-\midrule
-\textbf{Validation set} & \textbf{Eq.-logit $T^{*}$} & \multicolumn{2}{c}{\textbf{OOF Eq.-logit}} & \multicolumn{2}{c}{\textbf{OOF Stack}} & \multicolumn{2}{c}{\textbf{Test AUROC}} \\
-\midrule
-Full biopsy-proven ($n = 749$) & 0.7413 & \multicolumn{2}{c}{0.9557} & \multicolumn{2}{c}{0.9552} & \multicolumn{2}{c}{0.8671} \\
-Excl.\ 3 overlap rows ($n = 746$) & 0.7427 & \multicolumn{2}{c}{0.9554} & \multicolumn{2}{c}{0.9556} & \multicolumn{2}{c}{0.8671} \\
+\multicolumn{8}{@{}l}{\textbf{d. Val.\ overlap ($n = 749 \to 746$):} $T^{*} = 0.7413 \to 0.7427$; OOF eq.-logit $0.9557 \to 0.9554$; test AUROC $0.8671 \to 0.8671$.} \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -124,22 +121,53 @@ Excl.\ 3 overlap rows ($n = 746$) & 0.7427 & \multicolumn{2}{c}{0.9554} & \multi
 \begin{table}[!htbp]
 \centering
 \renewcommand{\tablename}{Supplementary Table}
-\caption{\textbf{TRIPOD-LLM protocol specifications, VLM-500 internal Tier-A discrimination ($n = 197$), single-view equal-logit sensitivity, and open-VLM log-odds calibration and 5-vs-6 token residual mass bounds.}}
+\caption{\textbf{TRIPOD-LLM protocol specifications, full 4-prompt (P1--P4) audit, 27B/32B dual-view Paired-139, 220-token CoT-500, Nested-120 Gemini comparator and abstention-zone complementarity ($n = 280$).}}
 \scriptsize
-\setlength{\tabcolsep}{3.5pt}
-\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.27\textwidth} >{\raggedright\arraybackslash}p{0.68\textwidth}@{}}
+\renewcommand{\arraystretch}{0.80}
+\setlength{\tabcolsep}{1.2pt}
+\begin{tabular}{@{}l c c c c c c c@{}}
 \toprule
-\textbf{Protocol / Audit Component} & \textbf{Exact Executed Specification and Verified Results} \\
+\multicolumn{8}{@{}l}{\textbf{a. Four-prompt construct sensitivity across six native-CUDA-bfloat16 open VLMs ($N = 500$, 6-variant tokens)}} \\
 \midrule
-Open-weights VLMs ($N = 500$) & Qwen/Qwen2.5-VL-3B-Instruct, 7B-Instruct, 32B-Instruct; google/medgemma-4b-it, google/medgemma-27b-it. Strict native 16-bit bfloat16 (0 quantization); CUDA bfloat16 (A100/L4) except single-view MedGemma-4B on Apple Silicon MPS bfloat16. Max image side 768\,px. \\
-Open-VLM log-odds prompt & Verbatim: ``You are a board-certified dermatologist. Patient age=\{age\}, sex=\{sex\}, anatomical\_site=\{site\}, modality=\{modality\}. Is biopsy or urgent specialist malignancy evaluation recommended for this lesion? Answer with strictly one word: Yes or No.'' Qwen-3B and Qwen-7B summed all 6 disjoint Yes/No token variants; Qwen-32B, MedGemma-4B and MedGemma-27B were exported by an earlier inference script pass omitting leading-space uppercase \textvisiblespace YES/\textvisiblespace NO before unifying all 6 variants, audited via exact residual softmax mass bounds below. \\
-Open-VLM verbalized JSON & Greedy decoding (max\_new\_tokens = 160, closing-brace stop): JSON with biopsy\_recommended (bool), confidence\_pct (0--100), top\_diagnosis, rationale. \\
-Cloud Gemini 3.5 comparators & API endpoint generativelanguage.googleapis.com/\allowbreak v1beta/models/\{model\}:generateContent invoked offline on Nested-120 (December 2026); model identifiers gemini-3.5-flash and gemini-3.5-flash-lite. Settings: temperature = 0.0, responseMimeType = application/json, structured JSON schema, thinkingConfig.thinkingBudget = 512 (Flash), JPEG up to 1,024\,px; both dermoscopic and clinical images supplied on paired encounters ($n = 48$). \\
-Gemini 3.5 verbatim prompt & System: ``You are a board-certified dermatologist evaluating skin lesion imagery. Return JSON with fields: top\_diagnosis (str), confidence\_pct (0-100), biopsy\_recommended (bool), and rationale (concise clinical explanation).'' User: ``Patient age=\{age\}, sex=\{sex\}, anatomical\_site=\{site\}, modality=\{modality\}. Provide top\_diagnosis, confidence\_pct (0-100), biopsy\_recommended (bool), and rationale.'' \\
+\textbf{Model} & \textbf{P1 Mal.} & \textbf{P2 Conc.} & \textbf{P3 Biop.} & \textbf{P4 ABCDE} & \textbf{P1$\to$CoT} & \textbf{Toks} & \textbf{Holm $P$} \\
 \midrule
-VLM-500 Tier-A ($n = 197$) AUROC (95\% cluster CI) & Primary equal-logit: \textbf{0.9382 (0.8965--0.9757)}; MedGemma-27B: 0.7991 (0.7408--0.8576); MedGemma-4B: 0.7308 (0.6609--0.7966); Qwen-3B: 0.7137 (0.6427--0.7828); Qwen-7B: 0.6819 (0.6078--0.7517); Qwen-32B: 0.6542 (0.5786--0.7311). \\
-Single-view equal-logit sensitivity (clinical view masked on all 139 paired encounters) & Dual-view vs.\ single-view dermoscopy-only AUROC: Overall-500 \textbf{0.8446 vs.\ 0.8436} ($\Delta = -0.0010$); Paired-139 \textbf{0.8173 vs.\ 0.8156} ($-0.0017$); Tier-B 303 \textbf{0.7315 vs.\ 0.7297} ($-0.0018$); FST IV--VI 218 \textbf{0.7219 vs.\ 0.7179} ($-0.0039$); Nested-120 \textbf{0.7725 vs.\ 0.7769} ($+0.0045$); Nested-48 paired \textbf{0.7302 vs.\ 0.7619} ($+0.0317$). Confirms dual-view input asymmetry does not explain the VLM gap. \\
-Open-VLM raw vs.\ 5-fold OOF temp./Platt calibration \& 5-vs-6 token adversarial AUROC bounds ($N = 500$) & Qwen-3B (6-var.): raw Brier/ECE 0.2798/0.2883, OOF temp.\ 0.2501/0.1935, OOF Platt 0.1933/0.0499 (med.\ mass 99.7644\%). Qwen-7B (6-var.): raw 0.3807/0.3892, OOF temp.\ 0.2498/0.2004, OOF Platt 0.1984/0.0466 (med.\ mass 99.9556\%). Qwen-32B (5-var.): raw 0.3536/0.3460, OOF temp.\ 0.2480/0.2071, OOF Platt 0.2001/0.0395, med.\ mass 99.9966\% (min 99.9474\%), adv.\ AUROC $[0.6428, 0.6551]$. MedGemma-4B (5-var.): raw 0.5829/0.5831, OOF temp.\ 0.2666/0.2382, OOF Platt 0.2098/0.0192, med.\ mass 99.9993\% (min 99.9562\%), adv.\ AUROC $[0.6138, 0.6319]$. MedGemma-27B (5-var.): raw 0.5820/0.5975, OOF temp.\ 0.2603/0.2224, OOF Platt 0.2064/0.0245, med.\ mass 99.8393\% (min 99.2371\%), adv.\ AUROC $[0.5767, 0.6488]$. \\
+MedGemma-27B & 0.7022 & \textbf{0.7319} & 0.6161 & 0.6823 & 0.6941 & 200.6 & 1.0000 \\
+MedGemma-4B & 0.6860 & 0.6896 & 0.6287 & 0.6992 & \textbf{0.7036} & 114.0 & 1.0000 \\
+Qwen2.5-VL-32B & 0.6634 & 0.6563 & 0.6495 & \textbf{0.7000} & 0.6676 & 219.1 & 1.0000 \\
+Qwen2.5-VL-3B & 0.6376 & \textbf{0.7338} & 0.7046 & 0.7324 & --- & --- & --- \\
+Qwen2.5-VL-7B & 0.5740 & 0.5921 & 0.6594 & 0.6614 & 0.6149 & 134.0 & 0.2367 \\
+Llama-3.2-11B & 0.5361 & 0.5114 & 0.5173 & 0.5269 & --- & --- & --- \\
+\midrule
+\multicolumn{8}{@{}l}{\textbf{b. Dual-View Paired-139 (P1 aligned; Head-11 = 0.8562, Equal-logit = 0.8173 / SV 0.8156)}} \\
+\midrule
+\textbf{Model} & \textbf{SV Ovr.} & \textbf{DV Ovr.} & \textbf{$\Delta$ Ovr.} & \textbf{Holm $P$} & \textbf{TA SV$\to$DV} & \textbf{TB SV$\to$DV} & \textbf{P3 DV} \\
+\midrule
+MedGemma-27B & 0.6181 & \textbf{0.6763} & $+0.0581$ & \textbf{0.0398} & 0.5769$\to$0.6203 & 0.7487$\to$\textbf{0.7711} & 0.5804 \\
+MedGemma-4B & 0.5104 & \textbf{0.5767} & $+0.0663$ & \textbf{0.0287} & 0.3678$\to$0.4098 & 0.7039$\to$0.7382 & 0.5577 \\
+Qwen2.5-VL-32B & 0.5198 & \textbf{0.6228} & $+0.1030$ & \textbf{0.0046} & 0.3734$\to$0.4259 & 0.6803$\to$0.7401 & 0.5773 \\
+Qwen2.5-VL-7B & 0.3983 & 0.4479 & $+0.0496$ & 0.0534 & 0.3119$\to$0.3476 & 0.5316$\to$0.5539 & 0.5140 \\
+\midrule
+\multicolumn{8}{@{}l}{\textbf{c. Abstention complementarity inside Head-11 ($\rho=10$) abstention zone ($n = 280$, 70 mal.; Enc.\ = 0.7114)}} \\
+\midrule
+\textbf{Adjudicator} & \textbf{AUC} & \textbf{$\Delta$ Enc.} & \textbf{DL $P$} & \textbf{Blend} & \textbf{Adjudicator} & \textbf{AUC} & \textbf{Blend} \\
+\midrule
+LoRA MedGemma-4B & 0.6967 & $-0.0146$ & 0.6873 & \textbf{0.7367} & ZS Qwen-32B (CoT) & 0.6243 & 0.7095 \\
+ZS DermLIP-PanDerm & 0.6760 & $-0.0354$ & 0.3921 & \textbf{0.7280} & ZS MG-27B (P1) & 0.6084 & 0.6873 \\
+ZS Qwen-3B (P1) & 0.6299 & $-0.0815$ & 0.0656 & 0.7115 & ZS MG-4B (CoT) & 0.6059 & 0.6942 \\
+ZS Qwen-32B (P1) & 0.5980 & $-0.1134$ & 0.0157 & 0.6897 & ZS MG-4B (P1) & 0.5914 & 0.6827 \\
+ZS Qwen-7B (P1) & 0.5561 & $-0.1552$ & 0.0016 & 0.6696 & ZS Llama-11B (P1) & 0.5081 & 0.6400 \\
+\bottomrule
+\end{tabular}
+
+\vspace{4pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.25\textwidth} >{\raggedright\arraybackslash}p{0.70\textwidth}@{}}
+\toprule
+\textbf{Prompt / Comparator} & \textbf{Verbatim Protocol Specification} \\
+\midrule
+P1 (malignancy aligned) & ``You are a board-certified dermatologist. Patient age=\{age\}, sex=\{sex\}, anatomical\_site=\{site\}, modality=\{modality\}. Based on the visual morphology and patient context, is this skin lesion histopathologically malignant (skin cancer, including melanoma, basal cell carcinoma, squamous cell carcinoma, or actinic keratosis/intraepidermal carcinoma) rather than benign? Answer with strictly one word: Yes or No.'' \\
+P2 / P3 / P4 & P2: ``Is this skin lesion histopathologically malignant?'' P3: ``Is biopsy or urgent specialist malignancy evaluation recommended for this lesion?'' P4: ABCDE morphology stem + ``Is this skin lesion histopathologically malignant rather than benign?'' All end with ``Answer with strictly one word: Yes or No.'' \\
+Verbal JSON \& CoT-220 & JSON (greedy, max 160 tokens, closing-brace stop): is\_malignant, malignancy\_prob\_pct (0--100), top\_diagnosis, rationale. CoT: 3--5 sentence clinical reasoning (max 220 tokens) followed by forced P1 Yes/No log-odds. \\
+Nested-120 Gemini 3.5 & Equal-logit 0.7725 (20.6\% spec.) vs.\ Gemini 3.5 Flash (dual-view, 512-tok thinking, 1,024\,px, verbalized: 0.7469, $P_{\mathrm{adj}} = 0.6167$, 6.3\% spec.) and Flash-Lite (0.6543, $P_{\mathrm{adj}} = 0.0480$, 7.9\% spec.). \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -147,79 +175,88 @@ Open-VLM raw vs.\ 5-fold OOF temp./Platt calibration \& 5-vs-6 token adversarial
 \begin{table}[!htbp]
 \centering
 \renewcommand{\tablename}{Supplementary Table}
-\caption{\textbf{Low-dimensional and within-modality covariate-shift WCP sensitivity audit (strictly in-fold PCA-16 [19 features], 3-raw-logit score space [6 features] and within-modality clinical-only 3-logit space [3 features], $C = 0.5$).} Five-fold patient-grouped L2 logistic domain classifiers ($C = 0.5$, clipped $[1\text{st}, 99\text{th}]$ percentiles; PCA-16 fit strictly inside each CV fold) evaluated identically to Table~2b on primary equal-logit. Even in within-modality clinical-only 3-logit space (removing modality pooling: PAD-UFES-20 cal.\ $n = 156$ [147 mal., 9 ben., 0 FST IV--VI ben.] $\to$ DDI/DDI-2), exact $p_{\infty}^{\mathrm{mal}}$ exceeds 0.05 (0.0682/0.0809) and specificity collapses to 0.00\%.}
+\caption{\textbf{Low-dimensional/within-modality WCP sensitivity audit and analytical Beta-order-statistic PAC hospital onboarding table ($\alpha_{\mathrm{fn}} = 0.05$).}}
 \scriptsize
-\setlength{\tabcolsep}{1.8pt}
+\setlength{\tabcolsep}{1.2pt}
 \begin{tabular}{@{}l l c c c c c c c@{}}
 \toprule
-\textbf{Feature space} & \textbf{Cohort} & \textbf{Dom.\ AUC} & \textbf{Kish ESS (\%)} & \textbf{Med.\ $p_{\infty}^{\mathrm{all}}$} & \textbf{Med.\ $p_{\infty}^{\mathrm{mal}}$} & \textbf{Clmp.\ (\%)} & \textbf{Sens.\ (\%)} & \textbf{Spec.\ (\%)} \\
+\multicolumn{9}{@{}l}{\textbf{a. Low-dimensional and within-modality covariate-shift WCP sensitivity ($C = 0.5$, primary equal-logit)}} \\
 \midrule
-PCA-16 + 3 mod. & Tier-A i.i.d.\ (ctrl) & 0.490 & 1,058.3 (96.3) & 0.0009 & 0.0017 & 0.8 & 96.21 & 66.67 \\
-(19 features, & MRA-MIDAS & 0.921 & 7.4 (0.7) & 0.0043 & 0.0130 & 33.5 & 97.86 & 32.05 \\
-in-fold CV) & Tier-B Pooled & 0.890 & 53.0 (4.8) & 0.0078 & 0.0308 & 44.9 & 97.17 & 20.77 \\
-& DDI$^{a}$ & 1.000 & 117.8 (10.7) & 0.9622 & 0.9890 & 100.0 & 100.00 & 0.00 \\
-& DDI-2 & 0.997 & 3.9 (0.4) & 0.1869 & 0.3566 & 83.7 & 100.00 & 4.33 \\
-& FST IV--VI & 0.972 & 16.7 (1.5) & 0.1817 & 0.7708 & 88.6 & 100.00 & 4.00 \\
+\textbf{Space} & \textbf{Cohort} & \textbf{Dom.\ AUC} & \textbf{ESS (\%)} & \textbf{$p_{\infty}^{\mathrm{all}}$} & \textbf{$p_{\infty}^{\mathrm{mal}}$} & \textbf{Clmp.} & \textbf{Sens.} & \textbf{Spec.} \\
 \midrule
-3 logits + 3 mod. & Tier-A i.i.d.\ (ctrl) & 0.478 & 1,096.4 (99.8) & 0.0009 & 0.0017 & 0.5 & 95.82 & 66.97 \\
-(6 features) & MRA-MIDAS & 0.709 & 644.4 (58.6) & 0.0011 & 0.0017 & 0.2 & 93.79 & 47.06 \\
-& Tier-B Pooled & 0.782 & 441.0 (40.1) & 0.0026 & 0.0068 & 15.7 & 94.19 & 34.98 \\
-& DDI & 0.975 & 22.9 (2.1) & 0.0198 & 0.0716 & 57.9 & 100.00 & 0.00 \\
-& DDI-2 & 0.984 & 12.9 (1.2) & 0.0190 & 0.0882 & 60.8 & 100.00 & 0.00 \\
-& FST IV--VI & 0.948 & 25.0 (2.3) & 0.0176 & 0.3421 & 84.1 & 100.00 & 2.86 \\
-\midrule
-3 logits, clin.\ only & DDI (vs.\ $n=156$ cal.) & 0.821 & 16.8 (10.7) & 0.0164 & 0.0682 & 54.9 & 100.00 & 0.00 \\
-(3 feat., 9 ben.) & DDI-2 (vs.\ $n=156$ cal.) & 0.890 & 10.5 (6.7) & 0.0174 & 0.0809 & 59.2 & 100.00 & 0.00 \\
+PCA-16 + mod. & Tier-A i.i.d.\ (ctrl) & 0.490 & 96.3 & 0.001 & 0.002 & 0.8 & 96.2 & 66.7 \\
+(in-fold CV) & MRA / DDI / DDI-2 & 0.92/1.00/1.00 & 0.7/10.7/0.4 & .004/.962/.187 & .013/.989/.357 & 34/100/84 & 98/100/100 & 32/0/4.3 \\
+3 logits + mod. & MRA-MIDAS & 0.709 & 58.6 & 0.001 & 0.002 & 0.2 & \textbf{93.79} & 47.06 \\
+(6 features) & DDI / DDI-2 / IV--VI & 0.98/0.98/0.95 & 2.1/1.2/2.3 & .020/.019/.018 & .072/.088/.342 & 58/61/84 & 100/100/100 & 0/0/2.9 \\
+3 logits, clin. & DDI (vs.\ $n=156$) & 0.821 & 10.7 & 0.016 & 0.068 & 54.9 & 100.0 & 0.0 \\
+(3 feat., 9 ben.) & DDI-2 (vs.\ $n=156$) & 0.890 & 6.7 & 0.017 & 0.081 & 59.2 & 100.0 & 0.0 \\
 \bottomrule
-\multicolumn{9}{@{}p{0.94\textwidth}}{\scriptsize $^{a}$Under complete separation (Dom.\ AUC $= 1.000$), [1st, 99th] percentile clipping on the pooled source-plus-target weight vector maps near-zero source weights onto an identical 1st-percentile floor, artificially inflating Kish ESS ($117.8$); Tibshirani's $p_{\infty}$ ($0.9622 / 0.9890$) remains immune to this floor effect and therefore outperforms Kish ESS as a deployment-refusal diagnostic.}
+\end{tabular}
+
+\vspace{4pt}
+\setlength{\tabcolsep}{1.6pt}
+\begin{tabular}{@{}c c c c c c c c c@{}}
+\toprule
+\multicolumn{9}{@{}l}{\textbf{b. Analytical Beta-order-statistic PAC onboarding law ($C \sim \mathrm{Beta}(k, n_{\mathrm{cal,mal}}+1-k)$, $\alpha_{\mathrm{fn}} = 0.05$)}} \\
+\midrule
+\textbf{$n_{\mathrm{cal,mal}}$} & \textbf{$k$} & \textbf{Clmp.} & \textbf{Exp.\ S.} & \textbf{95\%-PAC} & \textbf{$P(\ge 0.99)$} & \textbf{MRA} & \textbf{DDI} & \textbf{IV--VI / DDI-2} \\
+\midrule
+18 & 19 & Yes & 1.000 & 1.000 & 1.000 & 45 & 69 & 106 / 169 \\
+19 & 19 & No & 0.950 & 0.854 & 0.174 & 48 & 73 & 112 / 178 \\
+30 & 30 & No & 0.968 & 0.905 & 0.260 & 75 & 115 & 176 / 281 \\
+40 & 39 & No & 0.951 & 0.887 & 0.061 & 100 & 154 & 235 / 374 \\
+\textbf{59} & \textbf{57} & \textbf{No} & \textbf{0.950} & \textbf{0.897} & \textbf{0.021} & \textbf{148} & \textbf{227} & \textbf{346 / 552} \\
+100 & 96 & No & 0.950 & 0.911 & 0.003 & 250 & 384 & 587 / 935 \\
+150 & 144 & No & 0.954 & 0.923 & 0.001 & 375 & 575 & 880 / 1,402 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[!htbp]
+\centering
+\renewcommand{\tablename}{Supplementary Table}
+\caption{\textbf{Harmonized implementation safeguards (749-row DermFM-Zero $T^{*} = 0.7699$ and single-archive BALD $n_{\mathrm{cal,mal}} = 21$).} Relocated from main figures to isolate implementation prerequisites from scientific findings.}
+\scriptsize
+\setlength{\tabcolsep}{1.8pt}
+\begin{tabular}{@{}l l c c c@{}}
+\toprule
+\textbf{Safeguard} & \textbf{Condition / cohort} & \textbf{Without} & \textbf{With} & \textbf{Net effect} \\
+\midrule
+Missing-metadata mask & DDI med.\ mal.\ (all-lesion) & 0.0796 (0.0471) & 0.9494 (0.4031) & Cures cross-site shift \\
+& FST IV--VI AUROC ($N = 218$) & 0.6725 & 0.7213 & $+0.0488$ AUROC \\
+Exact $S_{(k)}$ vs.\ $S_{(k+1)}$ & BALD $\alpha_{\mathrm{fn}} = 0.05$ (DFM / Eq.) & 0.00\% / 0.00\% & 35.90\% / 69.23\% & Prevents clamp \\
+($n_{\mathrm{cal,mal}} = 21$) & BALD $\alpha_{\mathrm{fn}} = 0.10$ (DermFM) & 35.90\% spec. & 75.64\% spec. & $+39.74$\,pp spec. \\
+\bottomrule
 \end{tabular}
 \end{table}
 
 \clearpage
 \section*{Official Item-by-Item Reporting Checklists}
 
-Complete item-by-item mapping of the main manuscript and Supplementary Information against \textbf{TRIPOD+AI} (Collins et al., \textit{BMJ} 385, e078378, 2024; 27 items), \textbf{STARD-AI} (Sounderajah et al., \textit{Nature Medicine} 31, 3283--3289, 2025; 30 items), and \textbf{TRIPOD-LLM} (Gallifant et al., \textit{Nature Medicine} 31, 60--69, 2025; 19 items).
+{\raggedright Complete item-by-item mapping of the main manuscript and Supplementary Information against \textbf{TRIPOD+AI} (Collins et al., \textit{BMJ} 385, e078378, 2024; 27 items), \textbf{STARD-AI} (Sounderajah et al., \textit{Nature Medicine} 31, 3283--3289, 2025; 30 items), and \textbf{TRIPOD-LLM} (Gallifant et al., \textit{Nature Medicine} 31, 60--69, 2025; 19 items).\par}
 
 \subsection*{Part A --- Official TRIPOD+AI Checklist (27 Items)}
 \begin{center}
 \scriptsize
-\renewcommand{\arraystretch}{0.84}
+\renewcommand{\arraystretch}{0.82}
 \begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.08\textwidth} >{\raggedright\arraybackslash}p{0.50\textwidth} >{\raggedright\arraybackslash}p{0.27\textwidth} c@{}}
 \toprule
 \textbf{Item} & \textbf{Official Guideline Requirement} & \textbf{Location} & \textbf{Status} \\
 \midrule
-1 & Title identifies diagnostic triage, shift adaptation \& VLM audit & Title & Complete \\
-2 & Summary Abstract ($\le 150$ words; unstructured Nature Portfolio format) & Abstract & Complete \\
-3a--b & Background, clinical rationale \& intended clinical context & Intro.; \S2.2; Discussion & Complete \\
-4 & Explicit study objectives across all three audit pillars & Intro.; Fig.\ 1 & Complete \\
-5a--b & Data sources, study design \& seven peer-reviewed archives & \S2.1; \S4.1; Ext.\ Data Table 1 & Complete \\
-6a--c & Eligibility, biopsy ground truth, OOS exclusions \& setting & \S2.1; \S4.1 & Complete \\
-7 & Data preparation, dedup rules, vignette scope, MILK10k tone \& FST map & \S2.1; \S4.1; Suppl.\ Table 2 & Complete \\
-8a--c & Outcome definition (MRA-MIDAS, AK check) \& FST firewall & \S2.1; \S4.1; Suppl.\ Table 2 & Complete \\
-9a--c & Predictors (6-token multimodal inputs) \& preprocessing & \S4.2; Fig.\ 1 & Complete \\
-10 & Sample sizes \& subgroup counts ($N = 2,238$, $2,261$, $500$) & \S2.1, \S2.4; Ext.\ Data Table 1 & Complete \\
-11 & Missing views/metadata handling (key-padding mask ablation) & \S2.3; \S4.2; Fig.\ 3d & Complete \\
-12a--g & LoRA specs, focal/aux loss, 749-val $T^{*}$, per-archive Vovk, ACI, VLM & \S4.2--4.5; Tables 1--3 & Complete \\
-13 & Class imbalance \& melanoma histologic dilution (3 floor scopes) & \S2.2; \S4.3; Suppl.\ Table 2 & Complete \\
-14 & Fairness/equity evaluation (FST I--III vs.\ IV--VI, acral, FST firewall) & \S2.1--2.4; Tables 1--3 & Complete \\
-15 & Model output specification (triage sets, probabilities, log-odds) & \S4.3, \S4.5; Fig.\ 1 & Complete \\
-16 & Internal vs.\ external evaluation differences \& Tier-B isolation & \S2.1--2.3; \S4.1, \S4.4 & Complete \\
-17 & Ethical approval / de-identified public secondary-data exemption & Declarations & Complete \\
-18a--f & Open science: funding, COI, protocol, registration, data DOIs, code & Declarations & Complete \\
-19 & Patient \& public involvement (none; retrospective public audit) & Declarations & Complete \\
-20a--c & Participant/lesion flow, demographics, histology \& FST distribution & \S2.1--2.2; Ext.\ Data Table 1 & Complete \\
-21 & Model development details \& OOF equal-logit selection & \S2.2; \S4.2; Suppl.\ Table 2 & Complete \\
-22 & Model specification (LoRA targets, equal-logit $T^{*}$, quantiles) & \S4.2--4.4; Suppl.\ Table 3 & Complete \\
-23a--b & Overall, per-archive \& subgroup metrics, Brier/ECE, CIs, DCA & \S2.2--2.4; Tables 1--3; Suppl.\ 1--3 & Complete \\
-24 & Model updating (WCP $p_{\infty}$ + low-dim.\ WCP, selective-label ACI, 8-var.\ ablation) & \S2.3; \S4.4; Table 2; Suppl.\ Table 4; Fig.\ 3 & Complete \\
-25 & Interpretation of melanoma cost, shift collapse \& VLM ties & Discussion & Complete \\
-26 & Limitations (retrospective bias, FST bins, overlap/backend bounds) & Discussion; Suppl.\ Table 3 & Complete \\
-27a--c & Clinical usability, FDA PCCP implications \& prospective study need & Discussion & Complete \\
+1--4 & Title, unstructured abstract ($\le 150$ w.), background \& objectives & Title; Abstract; Intro.; Fig.\ 1 & Complete \\
+5--8 & Data sources, eligibility, deduplication, endpoints (native, AK=1, AK=0) & \S2.1; \S4.1; Ext.\ Data Table 1 & Complete \\
+9--11 & Predictors (6-token inputs), sample sizes, missing-token mask safeguard & \S2.1; \S4.2; Suppl.\ Table 5 & Complete \\
+12--14 & LoRA, 11-class head, severity CRC, Cluster-Max/Dunn, fairness firewall & \S2.2; \S4.2--4.3; Table 1 & Complete \\
+15--16 & Triage sets, probabilities, log-odds, Tier-B isolation & \S4.3--4.5; Fig.\ 1 & Complete \\
+17--19 & Ethics exemption, DOIs, code availability, COI, PPI & Declarations & Complete \\
+20--22 & Cohort flow, model specs, OOF equal-logit selection & \S2.1--2.2; \S4.2; Suppl.\ Table 2 & Complete \\
+23 & Overall, per-archive, optical tone proxy, CIs \& 2\% spectrum-shift DCA & \S2.2; Table 1; Suppl.\ 1--2 & Complete \\
+24 & Four-regime shift taxonomy (WCP, LS-CP, ACI, NexCP) \& Beta-PAC law & \S2.3; \S4.4; Table 2; Suppl.\ 4 & Complete \\
+25--27 & Interpretation, limitations, FDA PCCP governance \& clinical trials & Discussion & Complete \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-\clearpage
 \subsection*{Part B --- Official STARD-AI Checklist (30 Items)}
 \begin{center}
 \scriptsize
@@ -228,36 +265,13 @@ Complete item-by-item mapping of the main manuscript and Supplementary Informati
 \toprule
 \textbf{Item} & \textbf{STARD-AI Reporting Requirement} & \textbf{Location} & \textbf{Status} \\
 \midrule
-1 & Title identifies diagnostic accuracy \& AI safety evaluation & Title & Complete \\
-2 & Structured/summary abstract with key diagnostic metrics & Abstract & Complete \\
-3 & Scientific \& clinical background, including intended AI role & Intro.; Discussion & Complete \\
-4 & Study objectives and pre-specified hypotheses (Holm families) & Intro.; \S4.5 & Complete \\
-5 & Study design (retrospective multi-archive external validation) & \S2.1; \S4.1; Fig.\ 1 & Complete \\
-6 & Eligibility criteria (biopsy-proven test, OOS nail/mucosal exclusions) & \S2.1; \S4.1 & Complete \\
-7 & Data sources, geographic/clinical settings \& 7 archive citations & \S2.1; \S4.1; Ext.\ Data Table 1 & Complete \\
-8 & Data collection/harmonization rules \& deduplication pipeline & \S2.1; \S4.1 & Complete \\
-9 & Reference standard definition (histopathology; MRA-MIDAS \& AK rules) & \S2.1; \S4.1; Suppl.\ Table 2 & Complete \\
-10a--b & Index tests specified (3 LoRA encoders, ensembles, 7 VLMs) & \S4.2, \S4.5; Suppl.\ Table 3 & Complete \\
-11 & Rationale for choosing reference standard \& endpoint sensitivity & \S2.1; \S4.1; Suppl.\ Table 2 & Complete \\
-12a--b & Pre-specified positivity thresholds (conformal $\alpha_{\mathrm{fn}}=0.05$, $p_{t}$) & \S4.3--4.5 & Complete \\
-13a--b & Blinding / leakage firewalls (0\% Tier-B train, FST excluded) & \S2.1; \S4.1; Fig.\ 1 & Complete \\
-14 & Statistical methods for accuracy, calibration, CIs \& multiplicity & \S4.3, \S4.5 & Complete \\
-15 & Handling of indeterminate outputs (conformal abstention, freezes) & \S2.2--2.4; \S4.3--4.5 & Complete \\
-16 & Handling of missing views/metadata (attention key-padding mask) & \S2.3; \S4.2; Fig.\ 3d & Complete \\
-17 & Subgroup/fairness analyses (FST I--III vs.\ IV--VI, acral, per-site) & Tables 1--3; Suppl.\ Tables 1--2 & Complete \\
-18 & Sample size accounting \& power limits (e.g., $n=6$ FST IV--VI mel.) & \S2.1--2.2; Discussion & Complete \\
-19 & Flow of lesions/patients (11,325 $\to$ 11,320 $\to$ 2,238 / 2,261) & \S2.1; Ext.\ Data Table 1 & Complete \\
-20 & Baseline characteristics, FST bins, modality \& histology breakdown & \S2.1--2.2; Ext.\ Data Table 1 & Complete \\
-21a--b & Severity/histology spectrum \& biopsy-enrichment prevalence caveats & \S2.2; Discussion & Complete \\
-22 & Time interval / retrospective archive provenance (no clinical delay) & \S4.1; Ext.\ Data Table 1 & Complete \\
-23 & Cross-tabulated counts (FN, TN, abstention, missed-cancer histology) & \S2.2; Tables 1--3; Suppl.\ 1--2 & Complete \\
-24 & Estimates of accuracy with 95\% patient-cluster bootstrap CIs & Tables 1--3; Suppl.\ Tables 1, 3 & Complete \\
-25 & Adverse-event proxies (missed melanomas, referral burden, DCA harm) & \S2.2--2.3; Fig.\ 2b,d & Complete \\
-26 & Limitations, spectrum bias, overlap bounds \& hardware asymmetries & Discussion; \S4.5 & Complete \\
-27 & Implications for clinical triage, PCCP governance \& future trials & Discussion & Complete \\
-28 & Registration / protocol availability (retrospective non-trial audit) & Declarations & Complete \\
-29 & Access to datasets (7 archive DOIs) and reproducibility code & Declarations & Complete \\
-30 & Sources of funding, ethics exemption \& competing interests & Declarations & Complete \\
+1--4 & Title, summary abstract, clinical rationale \& pre-specified hypotheses & Title; Abstract; Intro. & Complete \\
+5--8 & Multi-archive design, biopsy eligibility, deduplication \& 7 archives & \S2.1; \S4.1; Ext.\ Data Table 1 & Complete \\
+9--12 & Histopathologic reference standard, AK sensitivity, index tests, thresholds & \S2.1--2.2; \S4.1--4.3; Suppl.\ 1--3 & Complete \\
+13--16 & Leakage/FST firewalls, cluster bootstraps, abstention, missing tokens & \S2.1--2.4; \S4.1--4.5; Suppl.\ 5 & Complete \\
+17--22 & Equity subgroups, power limits ($n=6$ IV--VI mel.), flow, spectrum caveats & \S2.1--2.2; Discussion; Ext.\ 1 & Complete \\
+23--25 & FN/TN/abstention counts, 95\% cluster CIs, melanoma FN \& DCA harm & Tables 1--3; Fig.\ 2; Suppl.\ 1--2 & Complete \\
+26--30 & Limitations, FDA PCCP governance, non-trial status, DOIs, code, ethics & Discussion; Declarations & Complete \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -270,25 +284,12 @@ Complete item-by-item mapping of the main manuscript and Supplementary Informati
 \toprule
 \textbf{Item} & \textbf{TRIPOD-LLM Reporting Requirement} & \textbf{Location} & \textbf{Status} \\
 \midrule
-1 & Title identifies vision-language scaling evaluation in triage & Title & Complete \\
-2 & Abstract reports VLM sample size, precision, AUROC \& tie collapse & Abstract & Complete \\
-3 & Background \& rationale for evaluating VLMs as triage aids & Introduction & Complete \\
-4 & Objectives (3B--32B scaling, log-odds vs.\ verbal, dual-view) & Intro.; \S2.4 & Complete \\
-5 & Data sources, nested pools ($N = 500$, Nested-120) \& biopsy labels & \S2.4; \S4.5 & Complete \\
-6 & Eligibility \& subgroup retention (all 218 IV--VI + 113 acral) & \S2.4; \S4.5 & Complete \\
-7 & Image resizing (768\,px open; 1,024\,px cloud) \& view selection & \S4.5; Suppl.\ Table 3 & Complete \\
-8 & Ground-truth outcome matching across VLM \& encoder evaluations & \S4.1, \S4.5 & Complete \\
-9 & Verbatim system/user prompts, metadata fields \& JSON schema & \S4.5; Suppl.\ Table 3 & Complete \\
-10 & Model identifiers, parameter sizes, native bf16 precision \& dates & \S2.4; \S4.5; Suppl.\ Table 3 & Complete \\
-11 & Decoding parameters (greedy, 160-token cap; Flash 512 thinking) & \S4.5; Suppl.\ Table 3 & Complete \\
-12 & Score extraction (first-token log-odds 5/6-var.\ bounds vs.\ verbal) & \S2.4; \S4.5; Suppl.\ Table 3 & Complete \\
-13 & Conformal wrapper, 5-fold subgroup refit \& multiplicity control & \S2.4; \S4.5; Table 3 & Complete \\
-14 & Subgroup fairness (Tier-B 303, FST IV--VI 218, Acral 113) & \S2.4; Table 3; Fig.\ 4c & Complete \\
-15 & Compute hardware disclosure (CUDA vs.\ Apple MPS bf16) & \S4.5; Discussion; Suppl.\ 3 & Complete \\
-16 & Ethics, funding, data DOIs \& code archive availability & Declarations & Complete \\
-17 & Parse/native-JSON rates (2,500/2,500; 278/278), calibration \& bounds & \S2.4; Table 3; Suppl.\ 3 & Complete \\
-18 & Failure analysis (tie collapse, saturation, Simpson's paradox, dual-view) & \S2.4; Fig.\ 4b,d & Complete \\
-19 & Limitations (closed pretraining overlap, 32B cap, no cloud logprobs) & Discussion & Complete \\
+1--4 & Title, abstract, background \& $2 \times 2$ VLM parity objectives & Title; Abstract; Intro. & Complete \\
+5--8 & VLM-500 \& Nested-120 pools, subgroup retention, resizing, label matching & \S2.4; \S4.5; Suppl.\ Table 3 & Complete \\
+9--11 & Verbatim P1--P4/JSON/CoT/Gemini prompts, 6 models/3 lineages, CUDA bf16 & \S2.4; \S4.5; Suppl.\ Table 3 & Complete \\
+12--13 & Unified 6-variant Yes/No log-odds, 5-fold conformal, Holm tests, LoRA MG-4B & \S2.4; \S4.5; Table 3 & Complete \\
+14--16 & Equity subgroups (IV--VI 218, Acral 113), H100 CUDA bf16 hardware, open science & \S2.4; \S4.5; Declarations & Complete \\
+17--19 & Parse/refusal rates (Llama 9.4\%), construct reversal, dual-view, CoT, abstention & \S2.4; Table 3; Fig.\ 4; Suppl.\ 3 & Complete \\
 \bottomrule
 \end{tabular}
 \end{center}
