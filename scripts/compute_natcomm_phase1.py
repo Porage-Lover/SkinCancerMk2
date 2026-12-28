@@ -10,7 +10,7 @@ import torch
 from scipy.optimize import minimize_scalar
 from scipy.special import expit, softmax
 from scipy.stats import beta as beta_dist
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import average_precision_score, roc_auc_score
 
 from backend.core.schemas import (
     AnatomicalDomain,
@@ -183,9 +183,9 @@ def _audit_subspace_collapse(df: pd.DataFrame) -> dict[str, Any]:
         s_lmel = sub["l_mel_eq"].to_numpy(float)
         s_pmel = sub["p_mel_eq"].to_numpy(float)
         a_bin = float(roc_auc_score(y, s_bin))
-        lo_b, hi_b = _cluster_boot_ci(y, s_bin, g, n_boot=1000, seed=42)
+        lo_b, hi_b = _cluster_boot_ci(y, s_bin, g, n_boot=2000, seed=42)
         a_lm = float(roc_auc_score(y, s_lmel))
-        lo_m, hi_m = _cluster_boot_ci(y, s_lmel, g, n_boot=1000, seed=42)
+        lo_m, hi_m = _cluster_boot_ci(y, s_lmel, g, n_boot=2000, seed=42)
         a_pm = float(roc_auc_score(y, s_pmel))
         p_dl = _delong_two_sample_p(y, s_lmel, s_bin)
         p_bt = _cluster_boot_p(y, s_lmel, s_bin, g, n_boot=2000, seed=42)
@@ -263,17 +263,21 @@ def _audit_subspace_collapse(df: pd.DataFrame) -> dict[str, Any]:
             g = csub["patient_uid"].astype(str).to_numpy()
             a_b = float(roc_auc_score(y, csub["p_mal"]))
             a_11 = float(roc_auc_score(y, csub[score_11]))
-            lo11, hi11 = _cluster_boot_ci(y, csub[score_11].to_numpy(float), g, n_boot=1000, seed=42)
+            lo11, hi11 = _cluster_boot_ci(y, csub[score_11].to_numpy(float), g, n_boot=2000, seed=42)
             a_r3 = float(roc_auc_score(y, csub[score_r3]))
-            lor3, hir3 = _cluster_boot_ci(y, csub[score_r3].to_numpy(float), g, n_boot=1000, seed=42)
+            lor3, hir3 = _cluster_boot_ci(y, csub[score_r3].to_numpy(float), g, n_boot=2000, seed=42)
             p_dl = _delong_two_sample_p(y, csub[score_11].to_numpy(float), csub["p_mal"].to_numpy(float))
             p_bt = _cluster_boot_p(y, csub[score_11].to_numpy(float), csub["p_mal"].to_numpy(float), g, n_boot=2000, seed=42)
+            cal_11 = _cal_metrics(y, csub[score_11].to_numpy(float))
+            ap_11 = float(average_precision_score(y, csub[score_11].to_numpy(float)))
             ep_res["cohorts"][ck] = {
                 "n": int(len(csub)),
                 "n_pos": int(y.sum()),
                 "binary_p_mal": a_b,
                 "head11_sum": a_11,
                 "head11_sum_ci": [lo11, hi11],
+                "head11_sum_auprc": ap_11,
+                "head11_sum_cal": cal_11,
                 "head11_r_rho3": a_r3,
                 "head11_r_rho3_ci": [lor3, hir3],
                 "delong_p_11_vs_bin": p_dl,
@@ -371,6 +375,7 @@ def _eval_per_archive_crc_and_cluster(df: pd.DataFrame) -> dict[str, Any]:
         rng = np.random.default_rng(seed)
         disch_all = np.zeros(len(te_all), dtype=bool)
         abst_all = np.zeros(len(te_all), dtype=bool)
+        clamped_all = np.zeros(len(te_all), dtype=bool)
         for ds in ALL_DS:
             c_ds = cal_all[cal_all["source_dataset"] == ds]
             t_idx = te_all["source_dataset"] == ds
@@ -386,7 +391,6 @@ def _eval_per_archive_crc_and_cluster(df: pd.DataFrame) -> dict[str, Any]:
                     is_mel = (m_grp["dx_11class"].astype(str) == "mel").to_numpy()
                     s_b = b_grp[score_col].to_numpy(float)
                 elif cluster_mode == "cluster_max":
-                    # Deterministic patient-cluster max nonconformity (exact patient-exchangeable upper bound)
                     if len(m_grp):
                         tmp_m = m_grp.assign(_s=1.0 - m_grp[score_col].to_numpy(float), _mel=(m_grp["dx_11class"].astype(str) == "mel"))
                         pm = tmp_m.groupby("patient_uid").agg(_s=("_s", "max"), _mel=("_mel", "any"))
@@ -422,8 +426,10 @@ def _eval_per_archive_crc_and_cluster(df: pd.DataFrame) -> dict[str, Any]:
             in_b = p_t <= q0_t
             disch_all[t_idx.to_numpy()] = in_b & (~in_m)
             abst_all[t_idx.to_numpy()] = (in_b & in_m) | ((~in_b) & (~in_m))
+            clamped_all[t_idx.to_numpy()] = q1_t >= 1.0 - 1e-12
 
         y_t = te_all[y_col].to_numpy(int)
+        pids_t = te_all["patient_uid"].astype(str).to_numpy()
         is_mel_t = (te_all["dx_11class"].astype(str) == "mel").to_numpy()
         is_tb = te_all["source_dataset"].isin(TIER_B_DS).to_numpy()
         is_clin = (te_all["modality"].astype(str).str.upper() == "CLINICAL").to_numpy()
@@ -435,18 +441,32 @@ def _eval_per_archive_crc_and_cluster(df: pd.DataFrame) -> dict[str, Any]:
             ym = y_t[mask]
             dm = disch_all[mask]
             am = abst_all[mask]
+            cm = clamped_all[mask]
+            pm = pids_t[mask]
             fn = int(((ym == 1) & dm).sum())
             tn = int(((ym == 0) & dm).sum())
             nm = int((ym == 1).sum())
             nb = int((ym == 0).sum())
+            mal_sub = pd.DataFrame({"pid": pm[ym == 1], "missed": dm[ym == 1]})
+            if len(mal_sub):
+                pat_miss = mal_sub.groupby("pid")["missed"].any()
+                p_fn = int(pat_miss.sum())
+                p_nm = int(len(pat_miss))
+                p_sens = float(1.0 - p_fn / p_nm)
+            else:
+                p_fn, p_nm, p_sens = 0, 0, float("nan")
             return {
                 "n": int(mask.sum()),
                 "sens": float(1.0 - fn / max(1, nm)),
                 "fn": fn,
+                "patient_sens": p_sens,
+                "patient_fn": p_fn,
+                "patient_n_mal": p_nm,
                 "spec": float(tn / max(1, nb)),
                 "tn": tn,
                 "abst": float(am.mean()),
                 "rb": float(1.0 - (fn + tn) / max(1, len(ym))),
+                "clamped_frac": float(cm.mean()),
             }
 
         mel_fn_all = int((is_mel_t & disch_all).sum())
@@ -454,11 +474,14 @@ def _eval_per_archive_crc_and_cluster(df: pd.DataFrame) -> dict[str, Any]:
         mel_fn_clin = int((is_mel_t & is_clin & disch_all).sum())
         mel_fn_f46 = int((is_mel_t & is_f46 & disch_all).sum())
         mel_fn_acr = int((is_mel_t & is_acr & disch_all).sum())
+        mel_pat_df = pd.DataFrame({"pid": pids_t[is_mel_t], "missed": disch_all[is_mel_t]})
+        mel_pat_miss = mel_pat_df.groupby("pid")["missed"].any()
 
         return {
             "overall": _m(np.ones(len(te_all), dtype=bool)),
             "tier_a": _m(~is_tb),
             "tier_b": _m(is_tb),
+            "clinical_only": _m(is_clin),
             "fst_iv_vi": _m(is_f46),
             "acral": _m(is_acr),
             "excl_ddi2": _m(is_no_ddi2),
@@ -466,6 +489,9 @@ def _eval_per_archive_crc_and_cluster(df: pd.DataFrame) -> dict[str, Any]:
                 "all_sens": float(1.0 - mel_fn_all / max(1, int(is_mel_t.sum()))),
                 "all_fn": mel_fn_all,
                 "all_n": int(is_mel_t.sum()),
+                "patient_all_sens": float(1.0 - int(mel_pat_miss.sum()) / max(1, len(mel_pat_miss))),
+                "patient_all_fn": int(mel_pat_miss.sum()),
+                "patient_all_n": int(len(mel_pat_miss)),
                 "tier_b_sens": float(1.0 - mel_fn_tb / max(1, int((is_mel_t & is_tb).sum()))),
                 "tier_b_fn": mel_fn_tb,
                 "tier_b_n": int((is_mel_t & is_tb).sum()),
@@ -476,11 +502,14 @@ def _eval_per_archive_crc_and_cluster(df: pd.DataFrame) -> dict[str, Any]:
             },
         }
 
-    # 1. Severity-Weighted CRC sweep (zero-split, strictly per-archive!)
+    # 1. Complete 2x2 Factorial Severity-Weighted CRC sweep (score x w_mel, zero-split, strictly per-archive!)
     crc_sweep = {}
     for label, scol, w_mel in [
         ("binary_base", "p_mal", 1.0),
+        ("binary_w5", "p_mal", 5.0),
+        ("binary_w10", "p_mal", 10.0),
         ("head11_rho1_w1", "r_rho1_ak1", 1.0),
+        ("head11_rho10_w1", "r_rho10_ak1", 1.0),
         ("head11_rho3_w5", "r_rho3_ak1", 5.0),
         ("head11_rho5_w5", "r_rho5_ak1", 5.0),
         ("head11_rho10_w10", "r_rho10_ak1", 10.0),
@@ -766,41 +795,104 @@ def _eval_four_regime_shift(df: pd.DataFrame) -> dict[str, Any]:
                     "n_discharges_audited_mean": float(np.mean(aud_runs)),
                 }
 
-    # 3. Beta-Order-Statistic PAC Local Accrual Bound (Vovk 2012, ACML) — include n=78 sawtooth peak & n=79 uniform threshold!
+    # 3. Beta-Order-Statistic PAC Local Accrual Bound (Vovk 2012, ACML) using consistent in-scope biopsy-proven patient prevalences!
+    cohort_pat_stats = {}
+    for cname, csub in [
+        ("mra", tb_all[tb_all["source_dataset"] == "mra_midas"]),
+        ("ddi", tb_all[tb_all["source_dataset"] == "ddi"]),
+        ("fst46", tb_all[tb_all["fst_clinician"].isin([4, 5, 6])]),
+        ("ddi2", tb_all[tb_all["source_dataset"] == "ddi2"]),
+    ]:
+        n_pat = csub["patient_uid"].nunique()
+        n_mal_pat = int(csub.groupby("patient_uid")["y_native"].max().sum())
+        cohort_pat_stats[cname] = {
+            "pi_pat": float(n_mal_pat / max(1, n_pat)),
+            "les_per_pat": float(len(csub) / max(1, n_pat)),
+        }
+
     beta_law = []
-    for n_m in (18, 19, 25, 30, 40, 59, 78, 79, 80, 100, 150):
+    for n_m in (18, 19, 25, 30, 40, 59, 60, 78, 79, 80, 100, 150):
         k = int(np.ceil((n_m + 1) * 0.95))
+        row_b: dict[str, Any] = {
+            "n_cal_mal": n_m,
+            "k": k,
+            "clamped_deterministic": bool(k > n_m),
+        }
         if k > n_m:
-            beta_law.append({
-                "n_cal_mal": n_m,
-                "k": k,
-                "clamped_deterministic": True,
-                "pac_95_sens_floor": 1.0,
-                "prob_overshoot_ge99": 1.0,
-                "biopsies_mra_40pct": int(np.ceil(n_m / 0.40)),
-                "biopsies_ddi_26pct": int(np.ceil(n_m / 0.261)),
-                "biopsies_fst46_17pct": int(np.ceil(n_m / 0.1706)),
-                "biopsies_ddi2_11pct": int(np.ceil(n_m / 0.107)),
-            })
+            row_b["expected_sens"] = 1.0
+            row_b["pac_95_sens_floor"] = 1.0
+            row_b["prob_overshoot_ge99"] = 1.0
         else:
             a_b, b_b = float(k), float(n_m + 1 - k)
-            beta_law.append({
-                "n_cal_mal": n_m,
-                "k": k,
-                "clamped_deterministic": False,
-                "expected_sens": float(a_b / (a_b + b_b)),
-                "pac_95_sens_floor": float(beta_dist.ppf(0.05, a_b, b_b)),
-                "prob_overshoot_ge99": float(1.0 - beta_dist.cdf(0.99, a_b, b_b)),
-                "biopsies_mra_40pct": int(np.ceil(n_m / 0.40)),
-                "biopsies_ddi_26pct": int(np.ceil(n_m / 0.261)),
-                "biopsies_fst46_17pct": int(np.ceil(n_m / 0.1706)),
-                "biopsies_ddi2_11pct": int(np.ceil(n_m / 0.107)),
-            })
+            row_b["expected_sens"] = float(a_b / (a_b + b_b))
+            row_b["pac_95_sens_floor"] = float(beta_dist.ppf(0.05, a_b, b_b))
+            row_b["prob_overshoot_ge99"] = float(1.0 - beta_dist.cdf(0.99, a_b, b_b))
+        for cname, st in cohort_pat_stats.items():
+            row_b[f"patients_{cname}"] = int(np.ceil(n_m / st["pi_pat"]))
+            row_b[f"biopsies_{cname}"] = int(np.ceil((n_m / st["pi_pat"]) * st["les_per_pat"]))
+        beta_law.append(row_b)
+
+    # 4. Regime 4: Harmonized Low-Shot Local Calibration Curve (fst_stratified_dermoscopy_enabled=False, matching Regimes 1-3!)
+    lowshot_harm: dict[str, Any] = {}
+    for target_name, sub_df in [
+        ("MRA_MIDAS", tb_all[tb_all["source_dataset"] == "mra_midas"].reset_index(drop=True)),
+        ("FST_IV_VI", tb_all[tb_all["fst_clinician"].isin([4, 5, 6])].reset_index(drop=True)),
+    ]:
+        pats_u = sub_df["patient_uid"].astype(str).unique()
+        lowshot_harm[target_name] = {}
+        for bud_lbl, bud_n in [("25", 25), ("50", 50), ("100", 100), ("200", 200), ("50pct", -1)]:
+            sens_l, spec_l = [], []
+            for d_i in range(20):
+                rng_l = np.random.default_rng(1000 + d_i)
+                perm_p = rng_l.permutation(pats_u)
+                cal_pids = set()
+                n_acc = 0
+                target_n = len(sub_df) // 2 if bud_n < 0 else bud_n
+                p_counts = sub_df["patient_uid"].astype(str).value_counts().to_dict()
+                for p_id in perm_p:
+                    if n_acc >= target_n:
+                        break
+                    cal_pids.add(str(p_id))
+                    n_acc += int(p_counts[str(p_id)])
+                m_c = sub_df["patient_uid"].astype(str).isin(cal_pids).to_numpy()
+                c_df = sub_df[m_c]
+                t_df = sub_df[~m_c]
+                if len(t_df) == 0 or c_df["y_native"].nunique() < 2:
+                    continue
+                cal_h = MondrianConformalCalibrator(alpha_fn=0.05, alpha_fp=0.15, fst_stratified_dermoscopy_enabled=False)
+                cal_h.fit(
+                    c_df["p_mal"].to_numpy(float),
+                    c_df["y_native"].to_numpy(int),
+                    [Modality(str(x)) for x in c_df["modality"]],
+                    [AnatomicalDomain(str(x)) for x in c_df["anatomical_domain"]],
+                    _fst_list(c_df),
+                )
+                yt_h = t_df["y_native"].to_numpy(int)
+                pt_h = t_df["p_mal"].to_numpy(float)
+                mods_h = [Modality(str(x)) for x in t_df["modality"]]
+                doms_h = [AnatomicalDomain(str(x)) for x in t_df["anatomical_domain"]]
+                fsts_h = _fst_list(t_df)
+                disch_h = np.zeros(len(t_df), dtype=bool)
+                for ii in range(len(t_df)):
+                    pred_ii = cal_h.predict(float(pt_h[ii]), mods_h[ii], doms_h[ii], fsts_h[ii])
+                    disch_h[ii] = (pred_ii.triage_action.value == "LOW_RISK_MONITOR")
+                fn_h = int(((yt_h == 1) & disch_h).sum())
+                tn_h = int(((yt_h == 0) & disch_h).sum())
+                sens_l.append(1.0 - fn_h / max(1, int((yt_h == 1).sum())))
+                spec_l.append(tn_h / max(1, int((yt_h == 0).sum())))
+            lowshot_harm[target_name][bud_lbl] = {
+                "sens_mean": float(np.mean(sens_l)),
+                "sens_sd": float(np.std(sens_l, ddof=1)),
+                "spec_mean": float(np.mean(spec_l)),
+                "spec_sd": float(np.std(spec_l, ddof=1)),
+            }
 
     return {
         "label_shift_cp": lscp_out,
         "nonexchangeable_cp": nexcp_out,
         "beta_pac_accrual_law": beta_law,
+        "beta_pac_cohort_patient_stats": cohort_pat_stats,
+        "low_shot_harmonized_curve": lowshot_harm,
     }
 
 

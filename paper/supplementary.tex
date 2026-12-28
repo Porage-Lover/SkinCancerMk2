@@ -1,5 +1,5 @@
 \documentclass[11pt,letterpaper]{article}
-\usepackage[margin=0.76in]{geometry}
+\usepackage[margin=0.66in]{geometry}
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
 \usepackage{amsmath,amssymb}
@@ -18,16 +18,17 @@
 
 \begin{document}
 \maketitle
+\vspace{-30pt}
 
 \section*{Supplementary Note 1: Ratio-of-Expectations Severity-Weighted CRC Proof}
-
+{\linespread{0.90}\selectfont\setlength{\abovedisplayskip}{2pt}\setlength{\belowdisplayskip}{2pt}
 Let $\{(S_{i}, w_{i})\}_{i=1}^{n+1}$ denote $n$ calibration malignant patient clusters and one exchangeable test malignant patient cluster within a single hospital calibration stratum, where $S_{i} \in [0, 1]$ is the cluster-maximum nonconformity score ($1 - r_{\rho}$) and $w_{i} \in \{1, B\}$ is the severity weight ($w_{i} = B = w_{\mathrm{mel}} \ge 1$ for melanoma, $w_{i} = 1$ for non-melanoma cancer). For any threshold $\lambda \in [0, 1]$, define the severity-weighted false-negative loss $L_{\mathrm{sev}}(S_{i}, w_{i}; \lambda) = w_{i}\mathbb{I}[S_{i} > \lambda]$ and the normalized calibration rule
 \[
 \hat{\lambda} = \inf\left\{\lambda \in [0, 1] : \frac{B + \sum_{i=1}^{n} w_{i}\mathbb{I}[S_{i} > \lambda]}{B + \sum_{i=1}^{n} w_{i}} \le \alpha_{\mathrm{fn}}\right\},
 \]
 taking $\hat{\lambda} = 1$ if the set is empty.
 
-\medskip
+\smallskip
 \noindent\textbf{Proposition 1 (Finite-sample ratio-of-expectations severity guarantee).} \textit{If $\{(S_{i}, w_{i})\}_{i=1}^{n+1}$ are exchangeable, then}
 \[
 \frac{\mathbb{E}\!\left[w_{n+1}\mathbb{I}[S_{n+1} > \hat{\lambda}]\right]}{\mathbb{E}[w_{n+1}]} \le \alpha_{\mathrm{fn}}.
@@ -37,11 +38,17 @@ taking $\hat{\lambda} = 1$ if the set is empty.
 P(S_{n+1} > \hat{\lambda} \mid w_{n+1} = B) \le \alpha_{\mathrm{fn}}\!\left(1 + \frac{1 - \pi_{\mathrm{mel}}}{B\,\pi_{\mathrm{mel}}}\right).
 \]
 
-\noindent\textbf{Proof.} Define the symmetric $(n+1)$-cluster oracle threshold $\tilde{\lambda} = \inf\{\lambda \in [0, 1] : \sum_{i=1}^{n+1} w_{i}\mathbb{I}[S_{i} > \lambda] \le \alpha_{\mathrm{fn}}\sum_{i=1}^{n+1} w_{i}\}$. Set $A(\lambda) = \sum_{i=1}^{n} w_{i}\mathbb{I}[S_{i} > \lambda]$ and $C = \sum_{i=1}^{n} w_{i}$, noting $0 \le A(\lambda) \le C$. Because $t \mapsto (A + t)/(C + t)$ is non-decreasing for $t \ge 0$ whenever $A \le C$, and because $w_{n+1}\mathbb{I}[S_{n+1} > \lambda] \le w_{n+1} \le B$, every $\lambda$ feasible for $\hat{\lambda}$ satisfies both: (i) if $\mathbb{I}[S_{n+1} > \lambda] = 1$, then $(A + w_{n+1})/(C + w_{n+1}) \le (A + B)/(C + B) \le \alpha_{\mathrm{fn}}$; and (ii) if $\mathbb{I}[S_{n+1} > \lambda] = 0$, then $A/(C + w_{n+1}) \le A/(C + B) \le (A + B)/(C + B) \le \alpha_{\mathrm{fn}}$. Hence $\sum_{i=1}^{n+1} w_{i}\mathbb{I}[S_{i} > \hat{\lambda}] \le \alpha_{\mathrm{fn}}\sum_{i=1}^{n+1} w_{i}$ holds deterministically, which implies $\tilde{\lambda} \le \hat{\lambda}$ almost surely and therefore $w_{n+1}\mathbb{I}[S_{n+1} > \hat{\lambda}] \le w_{n+1}\mathbb{I}[S_{n+1} > \tilde{\lambda}]$. By exchangeability of $\{(S_{i}, w_{i})\}_{i=1}^{n+1}$ and permutation invariance of $\tilde{\lambda}$, taking expectations yields
+\noindent\textbf{Proof.} Define the symmetric $(n+1)$-cluster oracle threshold $\tilde{\lambda} = \inf\{\lambda \in [0, 1] : \sum_{i=1}^{n+1} w_{i}\mathbb{I}[S_{i} > \lambda] \le \alpha_{\mathrm{fn}}\sum_{i=1}^{n+1} w_{i}\}$. Set $A(\lambda) = \sum_{i=1}^{n} w_{i}\mathbb{I}[S_{i} > \lambda]$ and $C = \sum_{i=1}^{n} w_{i}$, noting $0 \le A(\lambda) \le C$. For any $\lambda$ feasible for $\hat{\lambda}$, we verify $\sum_{i=1}^{n+1} w_{i}\mathbb{I}[S_{i} > \lambda] \le \alpha_{\mathrm{fn}}\sum_{i=1}^{n+1} w_{i}$ in both indicator states:
+(i) if $\mathbb{I}[S_{n+1} > \lambda] = 1$, then because $t \mapsto (A + t)/(C + t)$ is non-decreasing for $t \ge 0$ whenever $A \le C$ and $w_{n+1} \le B$, we have $(A + w_{n+1})/(C + w_{n+1}) \le (A + B)/(C + B) \le \alpha_{\mathrm{fn}}$;
+(ii) if $\mathbb{I}[S_{n+1} > \lambda] = 0$, then if $C = 0$ (so $A = 0$) the ratio $0/w_{n+1} = 0 \le \alpha_{\mathrm{fn}}$ trivially, while if $C > 0$, then $A \le C$ implies $AC + AB \le AC + BC$, i.e., $A/C \le (A + B)/(C + B)$, so
+\[
+\frac{A}{C + w_{n+1}} \le \frac{A}{C} \le \frac{A + B}{C + B} \le \alpha_{\mathrm{fn}}.
+\]
+Hence $\sum_{i=1}^{n+1} w_{i}\mathbb{I}[S_{i} > \hat{\lambda}] \le \alpha_{\mathrm{fn}}\sum_{i=1}^{n+1} w_{i}$ holds deterministically, which implies $\tilde{\lambda} \le \hat{\lambda}$ almost surely and therefore $w_{n+1}\mathbb{I}[S_{n+1} > \hat{\lambda}] \le w_{n+1}\mathbb{I}[S_{n+1} > \tilde{\lambda}]$. By exchangeability of $\{(S_{i}, w_{i})\}_{i=1}^{n+1}$ and permutation invariance of $\tilde{\lambda}$, taking expectations yields
 \[
 \mathbb{E}\!\left[w_{n+1}\mathbb{I}[S_{n+1} > \hat{\lambda}]\right] \le \mathbb{E}\!\left[w_{n+1}\mathbb{I}[S_{n+1} > \tilde{\lambda}]\right] = \frac{1}{n+1}\mathbb{E}\!\left[\sum_{i=1}^{n+1} w_{i}\mathbb{I}[S_{i} > \tilde{\lambda}]\right] \le \frac{\alpha_{\mathrm{fn}}}{n+1}\mathbb{E}\!\left[\sum_{i=1}^{n+1} w_{i}\right] = \alpha_{\mathrm{fn}}\mathbb{E}[w_{n+1}].
 \]
-Dividing by $\mathbb{E}[w_{n+1}] = B\pi_{\mathrm{mel}} + (1 - \pi_{\mathrm{mel}})$ proves the ratio-of-expectations bound. Dropping the non-negative non-melanoma term in the numerator gives $B\pi_{\mathrm{mel}}P(S_{n+1} > \hat{\lambda} \mid w_{n+1} = B) \le \alpha_{\mathrm{fn}}[B\pi_{\mathrm{mel}} + (1 - \pi_{\mathrm{mel}})]$, yielding the melanoma-specific upper bound. For example, at $\alpha_{\mathrm{fn}} = 0.05$ and $\pi_{\mathrm{mel}} = 0.16$, unweighted calibration ($B = 1$) permits worst-case melanoma FNR up to $31.3\%$, whereas $B = 10$ tightens this worst-case upper bound to $7.6\%$ without splitting calibration strata by histology.~\rule{1.1ex}{1.1ex}
+Dividing by $\mathbb{E}[w_{n+1}] = B\pi_{\mathrm{mel}} + (1 - \pi_{\mathrm{mel}})$ proves the ratio-of-expectations bound. Furthermore, enforcing both unweighted Vovk FNR control and severity-weighted CRC via $\hat{q}_{1} = \max(\hat{\lambda}_{\mathrm{unw}}, \hat{\lambda}) \ge \hat{\lambda}$ preserves both guarantees simultaneously by monotonicity of $\lambda \mapsto \mathbb{I}[S_{n+1} > \lambda]$. Dropping the non-negative non-melanoma term in the numerator yields $B\pi_{\mathrm{mel}}P(S_{n+1} > \hat{q}_{1} \mid w_{n+1} = B) \le \alpha_{\mathrm{fn}}[B\pi_{\mathrm{mel}} + (1 - \pi_{\mathrm{mel}})]$, proving the melanoma-specific upper bound. At $\alpha_{\mathrm{fn}} = 0.05$ and $\pi_{\mathrm{mel}} = 0.16$, unweighted calibration ($B = 1$) permits worst-case melanoma FNR up to $31.3\%$, whereas $B = 10$ tightens this upper bound to $7.6\%$---while deterministically clamping any stratum with $n_{\mathrm{mel}} + n_{\mathrm{other}}/B < (1 - \alpha_{\mathrm{fn}})/\alpha_{\mathrm{fn}} = 19$ to $\hat{q}_{1} = 1.0$.~\rule{1.1ex}{1.1ex}\par}
 
 \clearpage
 \section*{Supplementary Tables}
@@ -119,7 +126,7 @@ Harmonized AK = 1 (all AK+) & 0.8610 & 0.8634 & 0.8702 & \textbf{0.8853 / 0.8883
 \renewcommand{\tablename}{Supplementary Table}
 \caption{\textbf{Per-archive test performance, patient-cluster conformal verification (100-draw Dunn vs.\ Cluster-Max), melanoma-floor isolation, MILK10k optical proxy, 2\% spectrum-shift DCA, straddling FST bin sensitivity and validation-overlap sensitivity.}}
 \scriptsize
-\setlength{\tabcolsep}{0.7pt}
+\setlength{\tabcolsep}{1.65pt}
 \begin{tabular}{@{}l c c c c c c c@{}}
 \toprule
 \multicolumn{8}{@{}l}{\textbf{a. Per-archive held-out test AUROC (Binary vs.\ Head-11) and strict per-archive conformal triage ($N = 2,238$)}} \\
@@ -170,14 +177,16 @@ Tone 5 (49; 36 mal.) & \multicolumn{2}{c}{\textbf{0.8162}} & \multicolumn{2}{c}{
 \toprule
 \multicolumn{8}{@{}l}{\textbf{a. Four-prompt construct sensitivity across six native-CUDA-bfloat16 open VLMs ($N = 500$, 6-variant tokens)}} \\
 \midrule
-\textbf{Model} & \textbf{P1 Mal.} & \textbf{P2 Conc.} & \textbf{P3 Biop.} & \textbf{P4 ABCDE} & \textbf{P1$\to$CoT} & \textbf{Toks} & \textbf{Holm $P$} \\
+\textbf{Model} & \textbf{P1 Mal.} & \textbf{P2 (Sp.)} & \textbf{P3 Biop.} & \textbf{P4 (Sp.)} & \textbf{V.\ Sm.\ Sp.$^{a}$} & \textbf{CoT (Tok)} & \textbf{Holm $P$} \\
 \midrule
-MedGemma-27B & 0.7022 & 0.7319 & 0.6161 & 0.6823 & 0.6941 & 200.6 & 1.0000 \\
-MedGemma-4B & 0.6860 & 0.6896 & 0.6287 & 0.6992 & \textbf{0.7036} & 114.0 & 1.0000 \\
-Qwen2.5-VL-32B & 0.6634 & 0.6563 & 0.6495 & 0.7000 & 0.6676 & 219.1 & 1.0000 \\
-Qwen2.5-VL-3B & 0.6376 & \textbf{0.7338} & \textbf{0.7046} & \textbf{0.7324} & --- & --- & --- \\
-Qwen2.5-VL-7B & 0.5740 & 0.5921 & 0.6594 & 0.6614 & 0.6149 & 134.0 & 0.2367 \\
-Llama-3.2-11B & 0.5361 & 0.5114 & 0.5173 & 0.5269 & --- & --- & --- \\
+MedGemma-27B & 0.7022 & 0.7319 (11.0) & 0.6161 & 0.6823 (19.1) & $11.7\pm1.5$ & 0.6941 (201) & 1.0000 \\
+MedGemma-4B & 0.6860 & 0.6896 (7.5) & 0.6287 & 0.6992 (7.8) & $8.6\pm1.1$ & \textbf{0.7036} (114) & 1.0000 \\
+Qwen2.5-VL-32B & 0.6634 & 0.6563 (10.1) & 0.6495 & 0.7000 (12.8) & $7.1\pm1.2$ & 0.6676 (219) & 1.0000 \\
+Qwen2.5-VL-3B & 0.6376 & \textbf{0.7338} (16.2) & \textbf{0.7046} & \textbf{0.7324} (15.7) & $12.0\pm1.6$ & --- & --- \\
+Qwen2.5-VL-7B & 0.5740 & 0.5921 (6.4) & 0.6594 & 0.6614 (12.5) & $10.5\pm0.8$ & 0.6149 (134) & 0.2367 \\
+Llama-3.2-11B & 0.5361 & 0.5114 (2.3) & 0.5173 & 0.5269 (1.2) & $6.3\pm1.1$ & --- & --- \\
+\midrule
+\multicolumn{8}{@{}p{0.94\textwidth}}{\scriptsize $^{a}$20-seed Vovk smoothed (randomized) split-conformal specificity (\%) on verbalized JSON (sens.\ 94.5\%--95.1\%). Best-prompt paired tests: ZS DermLIP vs.\ Qwen-3B P2 ($+0.0392$, Holm $P=0.451$/boot $0.462$), vs.\ MG-27B P2 ($+0.0410$, $0.451$/$0.462$), vs.\ Qwen-3B P4 FST IV--VI (0.6875; $+0.0706$, $0.451$/$0.462$); Head-11 vs.\ Qwen-3B P2 ($+0.1265$) and MG-27B P2 ($+0.1284$), both DeLong Holm $P<10^{-4}$, boot Holm $P=0.0050$.} \\
 \midrule
 \multicolumn{8}{@{}l}{\textbf{b. Dual-View Paired-139 (P1 aligned; Head-11 $\rho=1$ = 0.8562, Equal-logit = 0.8173 / SV 0.8156)}} \\
 \midrule
@@ -210,7 +219,7 @@ ZS Qwen-3B (P1) & 0.5605 & 0.121 / 0.844 & 0.6488 & \multicolumn{4}{l}{0/13 surv
 P1 (malignancy aligned) & ``You are a board-certified dermatologist. Patient age=\{age\}, sex=\{sex\}, anatomical\_site=\{site\}, modality=\{modality\}. Based on the visual morphology and patient context, is this skin lesion histopathologically malignant (skin cancer, including melanoma, basal cell carcinoma, squamous cell carcinoma, or actinic keratosis/intraepidermal carcinoma) rather than benign? Answer with strictly one word: Yes or No.'' \\
 P2 / P3 / P4 & P2: ``Is this skin lesion histopathologically malignant?'' P3: ``Is biopsy or urgent specialist malignancy evaluation recommended for this lesion?'' P4: ABCDE morphology stem + ``Is this skin lesion histopathologically malignant rather than benign?'' All end with ``Answer with strictly one word: Yes or No.'' \\
 Verbal JSON \& CoT-220 & JSON (greedy, max 160 tokens, closing-brace stop): is\_malignant, malignancy\_prob\_pct (0--100), top\_diagnosis, rationale. CoT: 3--5 sentence clinical reasoning (max 220 tokens) followed by forced P1 Yes/No log-odds. \\
-Nested-120 Gemini 3.5 & Equal-logit 0.7725 (20.6\% spec.) vs.\ Gemini 3.5 Flash (dual-view, 512-tok thinking, 1,024\,px, verbalized: 0.7469, Holm $P = 0.6167$, 6.3\% spec.) and Flash-Lite (0.6543, Holm $P = 0.0480$, 7.9\% spec.). \\
+Nested-120 Gemini 3.5 & Equal-logit 0.7725 (20.6\% spec.) vs.\ Gemini 3.5 Flash (dual-view, 512-tok thinking, 1,024\,px, verbalized: 0.7469, cluster-boot Holm $P = 0.6167$ [DeLong 0.6102], 6.3\% spec.) and Flash-Lite (0.6543, boot Holm $P = 0.0480$ [DeLong 0.0420], 7.9\% spec.). \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -219,7 +228,7 @@ Nested-120 Gemini 3.5 & Equal-logit 0.7725 (20.6\% spec.) vs.\ Gemini 3.5 Flash 
 \begin{table}[!htbp]
 \centering
 \renewcommand{\tablename}{Supplementary Table}
-\caption{\textbf{Low-dimensional/within-modality WCP sensitivity, modality-stratified Label-Shift CP and training-conditional Beta-PAC per-stratum onboarding table ($\alpha_{\mathrm{fn}} = 0.05$, Vovk 2012).}}
+\caption{\textbf{Low-dimensional and within-modality WCP sensitivity, modality-stratified Label-Shift CP and training-conditional Beta-PAC per-stratum onboarding table ($\alpha_{\mathrm{fn}} = 0.05$, Vovk 2012).}}
 \scriptsize
 \setlength{\tabcolsep}{1.1pt}
 \begin{tabular}{@{}l l c c c c c c c@{}}
@@ -229,7 +238,7 @@ Nested-120 Gemini 3.5 & Equal-logit 0.7725 (20.6\% spec.) vs.\ Gemini 3.5 Flash 
 \textbf{Space} & \textbf{Cohort} & \textbf{Dom.\ AUC} & \textbf{ESS (\%)} & \textbf{$p_{\infty}^{\mathrm{all}}$} & \textbf{$p_{\infty}^{\mathrm{mal}}$} & \textbf{Clmp.} & \textbf{Sens.} & \textbf{Spec.} \\
 \midrule
 PCA-16 + mod. & Tier-A i.i.d.\ (ctrl) & 0.490 & 96.3 & 0.001 & 0.002 & 0.8 & 96.2 & 66.7 \\
-(in-fold CV) & \textbf{MRA-MIDAS (pass)} & 0.916 & 0.7 & 0.004 & \textbf{0.013} & 34.4 & \textbf{97.86} & \textbf{32.05} \\
+(in-fold CV) & \textbf{MRA-MIDAS (pass)} & 0.921 & 0.7 & 0.004 & \textbf{0.013} & 33.5 & \textbf{97.86} & \textbf{32.05} \\
 & \textbf{Tier-B Pooled (pass)} & 0.890 & 4.8 & 0.008 & \textbf{0.031} & 44.9 & \textbf{97.17} & \textbf{20.77} \\
 & DDI / DDI-2 (fail) & 1.00/1.00 & 10.7/0.4 & .962/.187 & .989/.357 & 100/84 & 100/100 & 0.0/4.3 \\
 3 logits + mod. & MRA-MIDAS & 0.709 & 58.6 & 0.001 & 0.002 & 0.2 & \textbf{93.79} & 47.06 \\
@@ -241,24 +250,25 @@ Mod.\ LS-CP & MRA / Pooled & --- & --- & \multicolumn{2}{c}{Cov.\ 89.2/84.8} & 0
 \end{tabular}
 
 \vspace{4pt}
-\setlength{\tabcolsep}{1.5pt}
+\setlength{\tabcolsep}{3.2pt}
 \begin{tabular}{@{}c c c c c c c c c@{}}
 \toprule
-\multicolumn{9}{@{}l}{\textbf{b. Per-stratum Beta-PAC onboarding table ($C \sim \mathrm{Beta}(k, n_{\mathrm{cal,mal}}+1-k)$, $\alpha_{\mathrm{fn}} = 0.05$; unique patients per stratum)}} \\
+\multicolumn{9}{@{}l}{\textbf{b. Per-stratum Beta-PAC onboarding table (in-scope biopsy-proven patient prevalences \& lesions/patient)}} \\
 \midrule
-\textbf{$n_{\mathrm{cal,mal}}$} & \textbf{$k$} & \textbf{Clmp.} & \textbf{Exp.\ S.} & \textbf{95\%-PAC} & \textbf{$P(\ge 0.99)$} & \textbf{MRA} & \textbf{DDI} & \textbf{IV--VI / DDI-2} \\
+\textbf{$n_{\mathrm{cal,mal}}$} & \textbf{$k$} & \textbf{Clmp.} & \textbf{Exp.\ S.} & \textbf{95\%-PAC} & \textbf{$P(\ge 0.99)$} & \textbf{MRA (P/B)} & \textbf{DDI (P/B)} & \textbf{IV--VI / DDI-2 (B)} \\
 \midrule
-18 & 19 & Yes & 1.000 & 1.000 & 1.000 & 45 & 69 & 106 / 169 \\
-19 & 19 & No & 0.950 & 0.854 & 0.174 & 48 & 73 & 112 / 178 \\
-30 & 30 & No & 0.968 & 0.905 & 0.260 & 75 & 115 & 176 / 281 \\
-40 & 39 & No & 0.951 & 0.887 & 0.061 & 100 & 154 & 235 / 374 \\
-59 & 57 & No & 0.950 & 0.897 & 0.021 & 148 & 227 & 346 / 552 \\
-78$^{a}$ & 76 & No & 0.962 & 0.921 & \textbf{0.044} & 195 & 299 & 458 / 729 \\
-\textbf{79$^{b}$} & \textbf{76} & \textbf{No} & \textbf{0.950} & \textbf{0.905} & \textbf{0.008} & \textbf{198} & \textbf{303} & \textbf{464 / 739} \\
-100 & 96 & No & 0.950 & 0.911 & 0.003 & 250 & 384 & 587 / 935 \\
-150 & 144 & No & 0.954 & 0.923 & 0.001 & 375 & 575 & 880 / 1,402 \\
+18 & 19 & Yes & 1.000 & 1.000 & 1.000 & 38 / 57 & 71 / 71 & 109 / 197 \\
+19 & 19 & No & 0.950 & 0.854 & 0.174 & 40 / 61 & 75 / 75 & 115 / 208 \\
+30 & 30 & No & 0.968 & 0.905 & 0.260 & 63 / 95 & 118 / 118 & 181 / 328 \\
+40 & 39 & No & 0.951 & 0.887 & 0.061 & 84 / 127 & 157 / 158 & 242 / 438 \\
+59 & 57 & No & 0.950 & 0.897 & 0.021 & 124 / 187 & 231 / 232 & 356 / 645 \\
+78$^{a}$ & 76 & No & 0.962 & 0.921 & \textbf{0.044} & 164 / 247 & 305 / 307 & 471 / 853 \\
+\textbf{79$^{b}$} & \textbf{76} & \textbf{No} & \textbf{0.950} & \textbf{0.905} & \textbf{0.008} & \textbf{166 / 250} & \textbf{309 / 311} & \textbf{477 / 864} \\
+80 & 77 & No & 0.951 & 0.906 & 0.009 & 168 / 253 & 313 / 315 & 483 / 875 \\
+100 & 96 & No & 0.950 & 0.911 & 0.003 & 210 / 316 & 391 / 393 & 603 / 1,094 \\
+150 & 144 & No & 0.954 & 0.923 & 0.001 & 315 / 474 & 586 / 590 & 905 / 1,640 \\
 \bottomrule
-\multicolumn{9}{@{}p{0.94\textwidth}}{\scriptsize $^{a}$Discrete sawtooth spike at $n = 78$ rebounds $P(C \ge 0.99)$ to 4.37\%. $^{b}$Uniform compliance ($< 2.5\%$ overshoot for all $n \ge 79$) requires $n_{\mathrm{cal,mal}} \ge 79$ unique malignant patients per Mondrian calibration stratum.}
+\multicolumn{9}{@{}p{0.94\textwidth}}{\scriptsize $^{a}$Discrete sawtooth spike at $n = 78$ rebounds $P(C \ge 0.99)$ to 4.37\% (below a 5\% overshoot target uniformly for $n \ge 59$). $^{b}$Uniform compliance for $\ge 90.0\%$ floor (90.48\% at $n = 79$; 90.59\% at $n = 80$) and $< 2.5\%$ overshoot requires $n_{\mathrm{cal,mal}} \ge 79$ unique malignant patients per Mondrian stratum. P/B = unique patients / total biopsies using in-scope patient prevalences (47.7\%, 25.6\%, 17.7\%, 10.9\%) and lesions/patient (1.51, 1.01, 1.07, 1.20).}
 \end{tabular}
 \end{table}
 
@@ -289,7 +299,7 @@ Exact $S_{(k)}$ vs.\ $S_{(k+1)}$ & BALD $\alpha_{\mathrm{fn}} = 0.05$ (DFM / Eq.
 \begin{center}
 \scriptsize
 \renewcommand{\arraystretch}{0.76}
-\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.06\textwidth} >{\raggedright\arraybackslash}p{0.52\textwidth} >{\raggedright\arraybackslash}p{0.27\textwidth} c@{}}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.06\textwidth} >{\raggedright\arraybackslash}p{0.47\textwidth} >{\raggedright\arraybackslash}p{0.25\textwidth} c@{}}
 \toprule
 \textbf{Item} & \textbf{Official Guideline Requirement} & \textbf{Location} & \textbf{Status} \\
 \midrule
@@ -310,8 +320,8 @@ Exact $S_{(k)}$ vs.\ $S_{(k+1)}$ & BALD $\alpha_{\mathrm{fn}} = 0.05$ (DFM / Eq.
 15 & Model output specification (triage sets, probabilities, log-odds) & \S4.3, \S4.5; Fig.\ 1 & Complete \\
 16 & Internal vs.\ external evaluation differences \& Tier-B isolation & \S2.1--2.3; \S4.1, \S4.4 & Complete \\
 17 & Ethical approval / de-identified public secondary-data exemption & Declarations & Complete \\
-18a--f & Open science: funding, COI, data DOIs \& anonymized code archive & Declarations & Complete \\
-19 & Patient and public involvement statement (none; retrospective public audit) & Declarations & Complete \\
+18a--f & Open science: funding (none), COI, data DOIs \& anonymized code & Declarations & Complete$^{*}$ \\
+19 & Patient and public involvement statement (none; retrospective audit) & Declarations & N/A (explained) \\
 20a--c & Participant/lesion flow, histology \& FST distribution & \S2.1--2.2; Ext.\ Data Table 1 & Complete \\
 21 & Model development details \& OOF equal-logit selection & \S2.2; \S4.2; Suppl.\ Table 2d & Complete \\
 22 & Model specification (LoRA targets, $T^{*}$, $T_{11}$, conformal quantiles) & \S4.2--4.4; Suppl.\ Tables 1, 3 & Complete \\
@@ -321,6 +331,7 @@ Exact $S_{(k)}$ vs.\ $S_{(k+1)}$ & BALD $\alpha_{\mathrm{fn}} = 0.05$ (DFM / Eq.
 26 & Limitations (retrospective bias, $n=6$ IV--VI mel., 448\,px single-view LoRA) & Discussion & Complete \\
 27a--c & Clinical usability, FDA PCCP governance \& prospective trial need & Discussion & Complete \\
 \bottomrule
+\multicolumn{4}{@{}l}{\scriptsize $^{*}$Author/institutional block finalized on acceptance; no external funding and no clinical-trial registration required.} \\
 \end{tabular}
 \end{center}
 
@@ -328,7 +339,7 @@ Exact $S_{(k)}$ vs.\ $S_{(k+1)}$ & BALD $\alpha_{\mathrm{fn}} = 0.05$ (DFM / Eq.
 \begin{center}
 \scriptsize
 \renewcommand{\arraystretch}{0.75}
-\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.06\textwidth} >{\raggedright\arraybackslash}p{0.52\textwidth} >{\raggedright\arraybackslash}p{0.27\textwidth} c@{}}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.06\textwidth} >{\raggedright\arraybackslash}p{0.47\textwidth} >{\raggedright\arraybackslash}p{0.25\textwidth} c@{}}
 \toprule
 \textbf{Item} & \textbf{STARD-AI Reporting Requirement} & \textbf{Location} & \textbf{Status} \\
 \midrule
@@ -359,7 +370,7 @@ Exact $S_{(k)}$ vs.\ $S_{(k+1)}$ & BALD $\alpha_{\mathrm{fn}} = 0.05$ (DFM / Eq.
 25 & Adverse-event proxies (missed melanomas, referral burden, DCA harm) & \S2.2--2.3; Fig.\ 2b,d & Complete \\
 26 & Limitations, spectrum bias, overlap bounds \& LoRA VLM asymmetries & Discussion; \S4.5 & Complete \\
 27 & Implications for clinical triage, FDA PCCP governance \& trials & Discussion & Complete \\
-28 & Registration / protocol availability (retrospective non-trial audit) & Declarations & Complete \\
+28 & Registration / protocol availability (retrospective non-trial audit) & Declarations & N/A (explained) \\
 29 & Access to datasets (7 archive DOIs) and reproducibility code & Declarations & Complete \\
 30 & Sources of funding, ethics exemption, PPI \& competing interests & Declarations & Complete \\
 \bottomrule
@@ -371,7 +382,7 @@ Exact $S_{(k)}$ vs.\ $S_{(k+1)}$ & BALD $\alpha_{\mathrm{fn}} = 0.05$ (DFM / Eq.
 \begin{center}
 \scriptsize
 \renewcommand{\arraystretch}{0.78}
-\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.06\textwidth} >{\raggedright\arraybackslash}p{0.52\textwidth} >{\raggedright\arraybackslash}p{0.27\textwidth} c@{}}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.06\textwidth} >{\raggedright\arraybackslash}p{0.47\textwidth} >{\raggedright\arraybackslash}p{0.25\textwidth} c@{}}
 \toprule
 \textbf{Item} & \textbf{TRIPOD-LLM Reporting Requirement} & \textbf{Location} & \textbf{Status} \\
 \midrule

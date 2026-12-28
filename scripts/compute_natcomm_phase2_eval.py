@@ -141,8 +141,9 @@ def paired_cluster_boot_p(
         return delta, float("nan"), float("nan"), float("nan")
     arr = np.asarray(diffs)
     lo, hi = np.percentile(arr, [2.5, 97.5])
-    p_pos = float(np.mean(arr <= 0.0))
-    p_neg = float(np.mean(arr >= 0.0))
+    b_eff = len(arr)
+    p_pos = float((np.sum(arr <= 0.0) + 1.0) / (b_eff + 1.0))
+    p_neg = float((np.sum(arr >= 0.0) + 1.0) / (b_eff + 1.0))
     p_two = float(min(1.0, 2.0 * min(p_pos, p_neg)))
     return delta, float(lo), float(hi), p_two
 
@@ -205,6 +206,7 @@ def split_conformal_5fold(
     # Triage rule: LOW_RISK_MONITOR iff in_0 and not in_1; HIGH_RISK iff in_1 and not in_0; ABSTAIN iff both (or neither)
     low_risk = in_0 & (~in_1)
     high_risk = in_1 & (~in_0)
+    empty_sets = (~in_0) & (~in_1)
     abstain = ~(low_risk | high_risk)
     referred = ~low_risk  # high_risk OR abstain
 
@@ -218,7 +220,6 @@ def split_conformal_5fold(
         tp = int((rm & (ym == 1)).sum())
         fn = int(((~rm) & (ym == 1)).sum())
         tn = int(((~rm) & (ym == 0)).sum())
-        fp = int((rm & (ym == 0)).sum())
         return {
             "n": n_sub,
             "n_mal": n_pos,
@@ -228,16 +229,71 @@ def split_conformal_5fold(
             "spec": float(tn / n_neg) if n_neg else float("nan"),
             "tn": tn,
             "abst": float(am.mean()) if n_sub else float("nan"),
+            "n_empty": int(empty_sets[mask].sum()),
             "ref_burden": float(rm.mean()) if n_sub else float("nan"),
         }
 
     out = {
         "n_unique_scores": int(len(np.unique(np.round(scores, 8)))),
+        "n_empty_total": int(empty_sets.sum()),
         "overall": _summarize(np.ones(n, dtype=bool)),
     }
     for k, m in subgroups.items():
         out[k] = _summarize(m)
     return out
+
+
+def split_conformal_5fold_smoothed(
+    scores: np.ndarray,
+    y: np.ndarray,
+    pids: np.ndarray,
+    alpha_fn: float = 0.05,
+    alpha_fp: float = 0.15,
+    n_seeds: int = 20,
+) -> dict[str, float]:
+    """Vovk (2005) smoothed (randomized tie-breaking) 5-fold split-conformal comparator on tied scores."""
+    scores = np.asarray(scores, dtype=float)
+    y = np.asarray(y, dtype=int)
+    pids = np.asarray(pids, dtype=str)
+    n = len(y)
+    sgkf = StratifiedGroupKFold(n_splits=5)
+    splits = list(sgkf.split(np.zeros(n), y, groups=pids))
+    sens_l, spec_l, abst_l = [], [], []
+    for sd in range(n_seeds):
+        rng = np.random.default_rng(700 + sd)
+        in_1 = np.zeros(n, dtype=bool)
+        in_0 = np.zeros(n, dtype=bool)
+        for cal_idx, test_idx in splits:
+            sc_c, yc = scores[cal_idx], y[cal_idx]
+            sm = 1.0 - sc_c[yc == 1]
+            sb = sc_c[yc == 0]
+            st = scores[test_idx]
+            u1 = rng.random(len(test_idx))
+            gt1 = (sm[None, :] > (1.0 - st)[:, None]).sum(axis=1)
+            eq1 = (sm[None, :] == (1.0 - st)[:, None]).sum(axis=1)
+            p1 = (gt1 + u1 * (eq1 + 1.0)) / (len(sm) + 1.0)
+            in_1[test_idx] = p1 > alpha_fn
+
+            u0 = rng.random(len(test_idx))
+            gt0 = (sb[None, :] > st[:, None]).sum(axis=1)
+            eq0 = (sb[None, :] == st[:, None]).sum(axis=1)
+            p0 = (gt0 + u0 * (eq0 + 1.0)) / (len(sb) + 1.0)
+            in_0[test_idx] = p0 > alpha_fp
+        low = in_0 & (~in_1)
+        high = in_1 & (~in_0)
+        abst = ~(low | high)
+        ref = ~low
+        sens_l.append(float((ref & (y == 1)).sum() / max(1, (y == 1).sum())))
+        spec_l.append(float(((~ref) & (y == 0)).sum() / max(1, (y == 0).sum())))
+        abst_l.append(float(abst.mean()))
+    return {
+        "sens_mean": float(np.mean(sens_l)),
+        "sens_sd": float(np.std(sens_l, ddof=1)),
+        "spec_mean": float(np.mean(spec_l)),
+        "spec_sd": float(np.std(spec_l, ddof=1)),
+        "abst_mean": float(np.mean(abst_l)),
+        "abst_sd": float(np.std(abst_l, ddof=1)),
+    }
 
 
 def _eval_model_subgroups(
@@ -298,8 +354,8 @@ def main() -> int:
         "fst_iv_vi": (pool["fst_stratum"] == "FST_IV_VI").to_numpy(),
         "acral": (pool["anatomical_domain"] == "ACRAL_GLABROUS").to_numpy(),
         "paired": (pool["modality"] == "paired").to_numpy(),
-        "clinical_only": (pool["modality"] == "clinical_only").to_numpy(),
-        "dermoscopic_only": (pool["modality"] == "dermoscopic_only").to_numpy(),
+        "clinical_only": (pool["modality"] == "clinical").to_numpy(),
+        "dermoscopic_only": (pool["modality"] == "dermoscopic").to_numpy(),
     }
 
     # Load all 5 Phase 2 parquets
@@ -415,8 +471,7 @@ def main() -> int:
                 "frac_logit_gt_6": float(np.mean(np.abs(lo_diff) > 6.0)),
                 "frac_p_gt_095": float(np.mean(sc > 0.95)),
             }
-            if pkey in ("P1_mal_aligned", "P3_biopsy_orig"):
-                p_entry["split_conformal_5fold"] = split_conformal_5fold(sc, y_native, pids, subgroups)
+            p_entry["split_conformal_5fold"] = split_conformal_5fold(sc, y_native, pids, subgroups)
             entry["prompts"][pkey] = p_entry
 
         # Construct-aligned verbalized JSON
@@ -427,6 +482,7 @@ def main() -> int:
             "n_unique_scores": int(len(np.unique(np.round(sc_v, 6)))),
             "native": _eval_model_subgroups(sc_v, y_native, pids, subgroups),
             "split_conformal_5fold": split_conformal_5fold(sc_v, y_native, pids, subgroups),
+            "split_conformal_5fold_smoothed": split_conformal_5fold_smoothed(sc_v, y_native, pids),
         }
 
         # Paired P1 vs P3 test
@@ -573,11 +629,14 @@ def main() -> int:
         "vs_equal_logit_primary": lora_vs_eq,
     }
 
-    # Key cross-family paired hypothesis tests (Zero-Shot DermLIP vs best Zero-Shot VLM MedGemma-27B P1; Scaling; Equal-Logit & Head-11 vs Best VLM & LoRA)
+    # Key cross-family paired hypothesis tests (P1 + Best-Prompt P2/P4 parity!)
     s_zs_dl = zs_scores["dermlip_panderm_zeroshot"]
     s_mg27 = p1_scores["medgemma_27b_it"]
     s_q32 = p1_scores["qwen2_5_vl_32b"]
     s_ll11 = p1_scores["llama_3_2_11b_vision"]
+    s_q3_p2 = df_2a[df_2a["model_tag"] == "qwen2_5_vl_3b_instruct"].set_index("lesion_uid").loc[uids, "p_P2_mal_concise"].to_numpy(float)
+    s_mg27_p2 = df_2a[df_2a["model_tag"] == "medgemma_27b_it"].set_index("lesion_uid").loc[uids, "p_P2_mal_concise"].to_numpy(float)
+    s_q3_p4 = df_2a[df_2a["model_tag"] == "qwen2_5_vl_3b_instruct"].set_index("lesion_uid").loc[uids, "p_P4_mal_abcde"].to_numpy(float)
     pair_specs = [
         ("zs_dermlip_vs_zs_medgemma27b_P1_overall", np.ones(len(y_native), dtype=bool), s_zs_dl, s_mg27),
         ("zs_dermlip_vs_zs_medgemma27b_P1_tier_b", subgroups["tier_b"], s_zs_dl, s_mg27),
@@ -595,17 +654,38 @@ def main() -> int:
         ("qwen32b_vs_qwen7b_P1_overall", np.ones(len(y_native), dtype=bool), s_q32, p1_scores["qwen2_5_vl_7b"]),
         ("medgemma27b_vs_llama11b_P1_overall", np.ones(len(y_native), dtype=bool), s_mg27, s_ll11),
     ]
-    raw_dps = []
+    raw_dps, raw_bps = [], []
     for name, m, sa, sb in pair_specs:
         dlt, blo, bhi, bp = paired_cluster_boot_p(y_native[m], sa[m], sb[m], pids[m])
         dp = paired_delong_p(y_native[m], sa[m], sb[m])
         raw_dps.append(dp)
+        raw_bps.append(bp)
         results["paired_hypothesis_tests"][name] = {
             "delta": dlt, "boot_ci": [blo, bhi], "delong_p": dp, "boot_p": bp,
         }
-    adj_h = holm_adjust(raw_dps)
-    for (name, *_), hp in zip(pair_specs, adj_h):
+    for (name, *_), hp, bhp in zip(pair_specs, holm_adjust(raw_dps), holm_adjust(raw_bps)):
         results["paired_hypothesis_tests"][name]["delong_holm_p"] = hp
+        results["paired_hypothesis_tests"][name]["boot_holm_p"] = bhp
+
+    best_specs = [
+        ("zs_dermlip_vs_qwen3b_P2_overall", np.ones(len(y_native), dtype=bool), s_zs_dl, s_q3_p2),
+        ("zs_dermlip_vs_mg27b_P2_overall", np.ones(len(y_native), dtype=bool), s_zs_dl, s_mg27_p2),
+        ("zs_dermlip_vs_qwen3b_P4_fst_iv_vi", subgroups["fst_iv_vi"], s_zs_dl, s_q3_p4),
+        ("head11_rho1_vs_qwen3b_P2_overall", np.ones(len(y_native), dtype=bool), s_h11, s_q3_p2),
+        ("head11_rho1_vs_mg27b_P2_overall", np.ones(len(y_native), dtype=bool), s_h11, s_mg27_p2),
+    ]
+    b_dps, b_bps = [], []
+    best_out = {}
+    for name, m, sa, sb in best_specs:
+        dlt, blo, bhi, bp = paired_cluster_boot_p(y_native[m], sa[m], sb[m], pids[m])
+        dp = paired_delong_p(y_native[m], sa[m], sb[m])
+        b_dps.append(dp)
+        b_bps.append(bp)
+        best_out[name] = {"delta": dlt, "boot_ci": [blo, bhi], "delong_p": dp, "boot_p": bp}
+    for (name, *_), hp, bhp in zip(best_specs, holm_adjust(b_dps), holm_adjust(b_bps)):
+        best_out[name]["delong_holm_p"] = hp
+        best_out[name]["boot_holm_p"] = bhp
+    results["paired_hypothesis_tests_best_prompt"] = best_out
 
     # ==========================================================================
     # 6. Updated Conformal-Abstention Complementarity (Phase 2 Models Inside Encoder Abstention Zone)
@@ -625,9 +705,10 @@ def main() -> int:
             q0 = 1.0 if k0 > len(sb) else float(np.sort(sb)[k0 - 1])
             in1[ti] = (1.0 - enc_sc[ti]) <= q1
             in0[ti] = enc_sc[ti] <= q0
-        abst_m = in1 & in0
+        abst_m = (in1 & in0) | ((~in1) & (~in0))
         comp: dict[str, Any] = {
             "n_abst": int(abst_m.sum()),
+            "n_empty_sets": int(((~in1) & (~in0)).sum()),
             "n_mal_abst": int(y_native[abst_m].sum()),
             "encoder_auroc": float(roc_auc_score(y_native[abst_m], enc_sc[abst_m])),
             "adjudicators": {},
@@ -640,12 +721,14 @@ def main() -> int:
             **{f"{t}_cot": cot_scores[f"{t}_cot"] for t in dv_base_tags},
         }
         cnames = list(cand_scores.keys())
-        raw_ps_adj = []
+        raw_ps_adj, raw_bps_adj = [], []
         for cname in cnames:
             csc = cand_scores[cname]
-            auc_a, lo_a, hi_a = cluster_boot_ci(y_native[abst_m], csc[abst_m], pids[abst_m], n_boot=1000)
+            auc_a, lo_a, hi_a = cluster_boot_ci(y_native[abst_m], csc[abst_m], pids[abst_m], n_boot=2000)
             dp_a = paired_delong_p(y_native[abst_m], csc[abst_m], enc_sc[abst_m])
+            _, _, _, bp_a = paired_cluster_boot_p(y_native[abst_m], csc[abst_m], enc_sc[abst_m], pids[abst_m], n_boot=2000)
             raw_ps_adj.append(dp_a)
+            raw_bps_adj.append(bp_a)
             r_enc = pd.Series(enc_sc[abst_m]).rank(pct=True).to_numpy()
             r_cand = pd.Series(csc[abst_m]).rank(pct=True).to_numpy()
             blend_auc = float(roc_auc_score(y_native[abst_m], 0.5 * r_enc + 0.5 * r_cand))
@@ -654,11 +737,12 @@ def main() -> int:
                 "ci": [lo_a, hi_a],
                 "delta_vs_encoder": float(auc_a - comp["encoder_auroc"]),
                 "delong_p_vs_encoder": dp_a,
+                "boot_p_vs_encoder": bp_a,
                 "rank_blend_auroc": blend_auc,
             }
-        adj_ps_all = holm_adjust(raw_ps_adj)
-        for cname, hp_a in zip(cnames, adj_ps_all):
+        for cname, hp_a, bhp_a in zip(cnames, holm_adjust(raw_ps_adj), holm_adjust(raw_bps_adj)):
             comp["adjudicators"][cname]["delong_holm_p_vs_encoder"] = hp_a
+            comp["adjudicators"][cname]["boot_holm_p_vs_encoder"] = bhp_a
         results["abstention_complementarity_phase2"][enc_name] = comp
 
     # Save standalone + merge into paper_stats_verified.json

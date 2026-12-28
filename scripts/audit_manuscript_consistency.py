@@ -119,13 +119,24 @@ def _build_expected_checks(stats: dict[str, Any]) -> tuple[list[tuple[str, str]]
 
     crc = p1["severity_crc_and_patient_cluster"]["per_archive_crc_sweep"]
     main.extend([
+        ("p1_crc_bin_pat", f"{100*crc['binary_base']['cluster_max']['overall']['patient_sens']:.2f}"),
         ("p1_crc_bin_mel", f"{100*crc['binary_base']['cluster_max']['melanoma']['all_sens']:.2f}"),
         ("p1_crc_bin_tbmel", f"{100*crc['binary_base']['cluster_max']['melanoma']['tier_b_sens']:.2f}"),
+        ("p1_crc_r10w1_tbsp", f"{100*crc['head11_rho10_w1']['cluster_max']['tier_b']['spec']:.2f}"),
+        ("p1_crc_r10w1_mel", f"{100*crc['head11_rho10_w1']['cluster_max']['melanoma']['all_sens']:.2f}"),
         ("p1_crc_r3_mel", f"{100*crc['head11_rho3_w5']['cluster_max']['melanoma']['all_sens']:.2f}"),
         ("p1_crc_r3_tbmel", f"{100*crc['head11_rho3_w5']['cluster_max']['melanoma']['tier_b_sens']:.2f}"),
+        ("p1_crc_r10_pat", f"{100*crc['head11_rho10_w10']['cluster_max']['overall']['patient_sens']:.2f}"),
         ("p1_crc_r10_mel", f"{100*crc['head11_rho10_w10']['cluster_max']['melanoma']['all_sens']:.2f}"),
         ("p1_crc_r10_spec", f"{100*crc['head11_rho10_w10']['cluster_max']['overall']['spec']:.2f}"),
+        ("p1_crc_r10_tbsp", f"{100*crc['head11_rho10_w10']['cluster_max']['tier_b']['spec']:.2f}"),
+        ("p1_crc_r10_clmp", f"{100*crc['head11_rho10_w10']['cluster_max']['tier_b']['clamped_frac']:.1f}"),
         ("p1_crc_r10_acr_spec", f"{100*crc['head11_rho10_w10']['cluster_max']['acral']['spec']:.2f}"),
+    ])
+    h11_ov = ep["native"]["cohorts"]["OVERALL"]
+    main.extend([
+        ("p1_h11_auprc", f"{h11_ov['head11_sum_auprc']:.4f}"),
+        ("p1_h11_brier", f"{h11_ov['head11_sum_cal']['brier']:.4f}"),
     ])
     # Straddling FST + pure Cluster-Max DCA
     stf = p1["epidemiological_audits"]["straddling_fst_sensitivity"]
@@ -160,13 +171,21 @@ def _build_expected_checks(stats: dict[str, Any]) -> tuple[list[tuple[str, str]]
     bp78 = next(r for r in p1["four_regime_shift"]["beta_pac_accrual_law"] if r["n_cal_mal"] == 78)
     main.extend([
         ("p1_bp78_over", f"{100*bp78['prob_overshoot_ge99']:.2f}"),
-        ("p1_bp79_mra", str(bp79["biopsies_mra_40pct"])),
-        ("p1_bp79_ddi", str(bp79["biopsies_ddi_26pct"])),
-        ("p1_bp79_f4", str(bp79["biopsies_fst46_17pct"])),
-        ("p1_bp79_ddi2", str(bp79["biopsies_ddi2_11pct"])),
+        ("p1_bp79_floor", f"{100*bp79['pac_95_sens_floor']:.2f}"),
+        ("p1_bp79_mra_p", str(bp79["patients_mra"])),
+        ("p1_bp79_mra_b", str(bp79["biopsies_mra"])),
+        ("p1_bp79_ddi_p", str(bp79["patients_ddi"])),
+        ("p1_bp79_ddi_b", str(bp79["biopsies_ddi"])),
+        ("p1_bp79_f4_p", str(bp79["patients_fst46"])),
+        ("p1_bp79_f4_b", str(bp79["biopsies_fst46"])),
+        ("p1_bp79_ddi2_p", str(bp79["patients_ddi2"])),
+        ("p1_bp79_ddi2_b", str(bp79["biopsies_ddi2"])),
     ])
     pca_pool = oa["draft25_audits"]["lowdim_wcp_sensitivity"]["pca16"]["TIER_B_POOLED"]
+    pca_mra = oa["draft25_audits"]["lowdim_wcp_sensitivity"]["pca16"]["MRA_MIDAS"]
     suppl.extend([
+        ("st4a_pca_mra_dom", f"{pca_mra['domain_auroc']:.3f}"),
+        ("st4a_pca_mra_clmp", f"{100*pca_mra['clamped_frac']:.1f}"),
         ("st4a_pca_pool_sens", f"{100*pca_pool['sensitivity']:.2f}"),
         ("st4a_pca_pool_spec", f"{100*pca_pool['specificity']:.2f}"),
     ])
@@ -232,6 +251,12 @@ def _build_expected_checks(stats: dict[str, Any]) -> tuple[list[tuple[str, str]]
         ("p2_abst_dlp_blend", f"{ac['adjudicators']['dermlip_panderm_zeroshot']['rank_blend_auroc']:.4f}"),
         ("p2_abst_lora_blend", f"{ac['adjudicators']['medgemma_4b_tierA_lora']['rank_blend_auroc']:.4f}"),
     ])
+    pt_best = p2["paired_hypothesis_tests_best_prompt"]
+    main.extend([
+        ("p2_mg27_p4_spec", f"{100*c2a['medgemma_27b_it']['prompts']['P4_mal_abcde']['split_conformal_5fold']['overall']['spec']:.1f}"),
+        ("p2_q3_vsm_spec", f"{100*c2a['qwen2_5_vl_3b_instruct']['verbalized_mal_json']['split_conformal_5fold_smoothed']['spec_mean']:.1f}"),
+        ("p2_best_dlp_q3_holm", f"{pt_best['zs_dermlip_vs_qwen3b_P2_overall']['delong_holm_p']:.4f}"),
+    ])
     for ak, ad in ac["adjudicators"].items():
         suppl.append((f"st3c_{ak}_auc", f"{ad['auroc']:.4f}"))
 
@@ -274,14 +299,30 @@ def main() -> int:
     struct_fails: list[str] = []
     if "16 / 542" not in tex_text:
         struct_fails.append("Table 1b missing Clinical-only 16 / 542")
-    if "68.75 & 61.36" not in tex_text:
-        struct_fails.append("Table 1c missing Head-11 rho=1,w=1 68.75 / 61.36")
+    if "96.26 / 95.91" not in tex_text or "98.84 / 98.70" not in tex_text:
+        struct_fails.append("Table 1c missing 2x2 factorial Head-11 rho=10,w=1 or Binary w=10 row")
     if "Patient and public involvement." not in tex_text:
         struct_fails.append("Declarations missing Patient and public involvement")
+    if "Funding." not in tex_text:
+        struct_fails.append("Declarations missing Funding statement")
     if "Proposition 1" not in suppl_tex:
         struct_fails.append("Supplementary Note 1 missing Proposition 1 proof")
     if "0.7341" not in suppl_tex:
         struct_fails.append("Suppl Table 2a missing DDI-2 Head-11 0.7341")
+
+    # Check raw markdown leaks (** or backticks) inside LaTeX files
+    md_leaks_tex: list[str] = []
+    for fname, txt in [("manuscript.tex", tex_text), ("supplementary.tex", suppl_tex)]:
+        for idx, line in enumerate(txt.splitlines(), start=1):
+            stripped = line.strip()
+            if stripped.startswith("%"):
+                continue
+            if "**" in line:
+                md_leaks_tex.append(f"{fname}:{idx} raw '**'")
+            if re.search(r"(?<!`)`[^`]+`(?!`)", line):
+                md_leaks_tex.append(f"{fname}:{idx} raw backtick")
+    if md_leaks_tex:
+        struct_fails.extend(md_leaks_tex)
 
     unescaped_pct_lines = []
     for fname, txt in [("manuscript.tex", tex_text), ("supplementary.tex", suppl_tex)]:
@@ -338,13 +379,14 @@ def main() -> int:
         reader = pypdf.PdfReader(str(pdf_path))
         pdf_txt = "\n".join((p.extract_text() or "") for p in reader.pages).replace("\u2212", "-").replace("–", "-")
         for tok in [
-            "0.8671", "0.8829", "0.6532", "0.8294", "0.5015", "0.6918", "0.4370", "0.7402",
-            "16 / 542", "68.75", "0.8699", "0.8311", "94.80", "97.83", "62.50", "0.9697",
-            "0.0934", "20.83", "5.56", "94.57", "96.91", "198", "303", "464", "739",
-            "0.7729", "0.7581", "0.7022", "0.6161", "0.7338", "0.8073", "0.9541", "0.6784",
-            "0.8267", "0.8084", "0.7918", "0.8603", "41.0", "42.8", "51.4", "0.6228",
-            "0.6763", "0.7711", "0.6636", "0.6879", "0.6857", "9.4", "10,160",
-            "Patient and public involvement", "Extended Data Table 1",
+            "0.8671", "0.8829", "0.8624", "0.1572", "0.6532", "0.8294", "0.5015", "0.6918",
+            "0.4370", "0.7402", "16 / 542", "84.97", "15.96", "3.58", "95.71", "98.80",
+            "0.8699", "0.8311", "94.80", "97.83", "62.50", "0.9697", "0.0934", "20.83",
+            "5.56", "94.57", "96.91", "166", "250", "309", "311", "447", "477", "722", "864",
+            "90.48", "0.7729", "0.7581", "0.7022", "0.6161", "0.7338", "19.1", "12.0", "0.4513",
+            "0.8073", "0.9541", "0.6784", "0.8267", "0.8084", "0.7918", "0.8603", "41.0",
+            "42.8", "51.4", "0.6228", "0.6763", "0.7711", "0.6636", "0.6879", "0.6857",
+            "9.4", "10,160", "Patient and public involvement", "Funding.", "Extended Data Table 1",
         ]:
             if tok not in pdf_txt:
                 pdf_missing_tokens.append(tok)
@@ -352,8 +394,9 @@ def main() -> int:
         s_txt = "\n".join((p.extract_text() or "") for p in s_reader.pages)
         for stok in [
             "Proposition 1", "0.8311", "0.8699", "0.7341", "98.22", "99.02", "94.80", "18.26",
-            "0.9697", "0.7338", "0.7324", "0.6763", "0.7711", "0.6879", "0.6857", "32.05",
-            "20.77", "739", "0.9494", "69.23", "27 Individual Items", "30 Individual Items", "19 Individual Items",
+            "0.9697", "0.7338", "0.7324", "19.1", "12.0", "0.6763", "0.7711", "0.6879", "0.6857",
+            "0.921", "33.5", "32.05", "20.77", "250", "311", "477", "864", "0.9494", "69.23",
+            "27 Individual Items", "30 Individual Items", "19 Individual Items",
         ]:
             if stok not in s_txt:
                 pdf_missing_tokens.append(f"SUPPL:{stok}")
