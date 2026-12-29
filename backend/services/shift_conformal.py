@@ -169,6 +169,7 @@ def evaluate_wcp_on_target(
     alpha_fn: float = 0.05,
     alpha_fp: float = 0.15,
     n_splits: int = 5,
+    c_reg: float = 0.5,
     seed: int = 42,
 ) -> dict[str, Any]:
     """Compare unweighted zero-shot conformal vs label-free covariate-shift WCP (0 target labels)."""
@@ -180,6 +181,7 @@ def evaluate_wcp_on_target(
         z_target=z_tgt,
         mod_target=target_df["modality"].astype(str).tolist(),
         n_splits=n_splits,
+        c_reg=c_reg,
         seed=seed,
         groups_source=tier_a_cal_df["patient_uid"].astype(str).tolist() if "patient_uid" in tier_a_cal_df.columns else None,
         groups_target=target_df["patient_uid"].astype(str).tolist() if "patient_uid" in target_df.columns else None,
@@ -604,6 +606,7 @@ def run_dr_aci_simulation(
     variance_scale_step: bool = True,
     use_online_target_bank: bool = True,
     require_non_degenerate_bank: bool = True,
+    stratify_bank: bool = True,
     min_target_mal_for_bank: int = 20,
     rolling_window: int = 50,
     n_traj_points: int = 12,
@@ -635,10 +638,13 @@ def run_dr_aci_simulation(
     tgt_y = target_df["malignancy_binary"].to_numpy(dtype=np.int64)
     tgt_p = np.clip(target_df["p_mal"].to_numpy(dtype=np.float64), 0.0, 1.0)
     tgt_mal_scores: list[np.ndarray] = []
+    tgt_strata: list[str] = []
     tgt_qben = np.zeros(n_t, dtype=np.float64)
     for i, r in enumerate(target_df.itertuples(index=False)):
-        ms, qb = _get_scores(_stratum(r), str(r.modality), str(r.anatomical_domain))
+        bk = _stratum(r)
+        ms, qb = _get_scores(bk, str(r.modality), str(r.anatomical_domain))
         tgt_mal_scores.append(ms)
+        tgt_strata.append(bk if stratify_bank else "__GLOBAL__")
         tgt_qben[i] = qb
 
     pat_groups: dict[str, list[int]] = {}
@@ -678,10 +684,9 @@ def run_dr_aci_simulation(
         alpha_seq = np.zeros(n_t, dtype=np.float64)
         aud_seq = np.zeros(n_t, dtype=np.int64)
 
-        bank_scores: list[float] = []
-        bank_weights: list[float] = []
-        bank_dirty = True
-        bank_q1_cached = 1.0
+        bank_scores_by_b: dict[str, list[float]] = {}
+        bank_weights_by_b: dict[str, list[float]] = {}
+        bank_q1_cache: dict[str, tuple[float, float]] = {}
         bank_steps = 0
         cur_freeze = 0
         max_freeze = 0
@@ -697,23 +702,24 @@ def run_dr_aci_simulation(
                 r_fb = int(ref_seq[fb_t])
                 a_fb = int(aud_seq[fb_t])
                 p_fb = float(p_seq[fb_t])
+                bk_fb = tgt_strata[order[fb_t]]
                 delta = 0.0
                 if r_fb == 1:
                     if y_fb == 1:
                         delta = float(alpha_fn)
-                        bank_scores.append(1.0 - p_fb)
-                        bank_weights.append(1.0)
-                        bank_dirty = True
+                        bank_scores_by_b.setdefault(bk_fb, []).append(1.0 - p_fb)
+                        bank_weights_by_b.setdefault(bk_fb, []).append(1.0)
+                        bank_q1_cache.pop(bk_fb, None)
                 else:
                     aipw_y = p_fb + (float(a_fb) / float(audit_rate)) * (float(y_fb) - p_fb)
                     delta = -(1.0 - float(alpha_fn)) * aipw_y
                     if a_fb == 1 and y_fb == 1:
-                        bank_scores.append(1.0 - p_fb)
-                        bank_weights.append(1.0 / float(audit_rate))
-                        bank_dirty = True
+                        bank_scores_by_b.setdefault(bk_fb, []).append(1.0 - p_fb)
+                        bank_weights_by_b.setdefault(bk_fb, []).append(1.0 / float(audit_rate))
+                        bank_q1_cache.pop(bk_fb, None)
                 if delta != 0.0:
                     alpha_t = float(np.clip(alpha_t + gamma_eff * delta, clip_lower, clip_upper))
-                    bank_dirty = True
+                    bank_q1_cache.clear()
 
             alpha_seq[t] = alpha_t
             if alpha_t <= 0.0:
@@ -726,15 +732,18 @@ def run_dr_aci_simulation(
 
             y_val = int(tgt_y[row_i])
             p_val = float(tgt_p[row_i])
-            bank_has_count = use_online_target_bank and len(bank_scores) >= min_target_mal_for_bank
+            bk_cur = tgt_strata[row_i]
+            cur_scores = bank_scores_by_b.get(bk_cur, [])
+            cur_weights = bank_weights_by_b.get(bk_cur, [])
+            bank_has_count = use_online_target_bank and len(cur_scores) >= min_target_mal_for_bank
             if require_non_degenerate_bank:
-                # Zero-parameter Vovk / Tibshirani non-degeneracy guard:
+                # Zero-parameter Vovk / Tibshirani non-degeneracy guard per Mondrian stratum:
                 # weighted quantile avoids guaranteed q_1=1.0 clamping iff p_inf = 1/(sum(w)+1) <= alpha_t
                 # <=> sum(w) >= (1 - alpha_t) / alpha_t.
                 bank_ready = (
                     bank_has_count
                     and (alpha_t > 0.0)
-                    and (float(sum(bank_weights)) >= (1.0 - alpha_t) / alpha_t)
+                    and (float(sum(cur_weights)) >= (1.0 - alpha_t) / alpha_t)
                 )
             else:
                 bank_ready = bank_has_count
@@ -743,17 +752,16 @@ def run_dr_aci_simulation(
                 bank_steps += 1
                 if alpha_t <= 0.0:
                     q1 = 1.0
-                elif bank_dirty:
-                    bank_q1_cached = weighted_conformal_quantile(
-                        np.asarray(bank_scores, dtype=np.float64),
-                        np.asarray(bank_weights, dtype=np.float64),
+                elif bk_cur in bank_q1_cache and bank_q1_cache[bk_cur][0] == alpha_t:
+                    q1 = bank_q1_cache[bk_cur][1]
+                else:
+                    q1 = weighted_conformal_quantile(
+                        np.asarray(cur_scores, dtype=np.float64),
+                        np.asarray(cur_weights, dtype=np.float64),
                         1.0,
                         alpha_t,
                     )
-                    bank_dirty = False
-                    q1 = bank_q1_cached
-                else:
-                    q1 = bank_q1_cached
+                    bank_q1_cache[bk_cur] = (alpha_t, q1)
             else:
                 q1 = _q_from_sorted_scores(tgt_mal_scores[row_i], alpha_t)
 
@@ -838,6 +846,7 @@ def run_dr_aci_simulation(
         "variance_scale_step": bool(variance_scale_step),
         "use_online_target_bank": bool(use_online_target_bank),
         "require_non_degenerate_bank": bool(require_non_degenerate_bank),
+        "stratify_bank": bool(stratify_bank),
         "min_target_mal_for_bank": int(min_target_mal_for_bank),
         "audit_rate": float(audit_rate),
         "clip_lower": float(clip_lower),
