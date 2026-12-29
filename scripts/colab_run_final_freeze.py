@@ -88,7 +88,7 @@ def _load_pil(path: Path, max_side: int, force_square: bool = False) -> Image.Im
 
 
 def _build_p1_prompt(row: Any, modality_str: str) -> str:
-    age = getattr(row, "age_years", None)
+    age = getattr(row, "age", None)
     age_s = f"{float(age):.0f}" if (age is not None and not (isinstance(age, float) and np.isnan(age))) else "unknown"
     sex_s = str(getattr(row, "sex", "unknown") or "unknown")
     site_s = str(getattr(row, "anatomical_site", "unknown") or "unknown")

@@ -384,6 +384,7 @@ def run_online_aci_simulation(
     eff_spec_list, eff_ref_list = [], []
     obs_ref_list, aud_dis_list = [], []
     max_freeze_list: list[float] = []
+    alpha_freeze_frac_list: list[float] = []
     q1_max_freeze_list: list[float] = []
     q1_freeze_frac_list: list[float] = []
     roll_grid = np.linspace(0.0, 1.0, n_traj_points)
@@ -407,6 +408,7 @@ def run_online_aci_simulation(
         aud_seq = np.zeros(n_t, dtype=np.int64)
         cur_freeze = 0
         max_freeze = 0
+        alpha_freeze_steps = 0
         cur_q1_freeze = 0
         max_q1_freeze = 0
         q1_freeze_steps = 0
@@ -430,6 +432,7 @@ def run_online_aci_simulation(
             alpha_seq[t] = alpha_t
             if alpha_t <= 0.0:
                 cur_freeze += 1
+                alpha_freeze_steps += 1
                 if cur_freeze > max_freeze:
                     max_freeze = cur_freeze
             else:
@@ -471,6 +474,7 @@ def run_online_aci_simulation(
         obs_ref_list.append(float(n_referred))
         aud_dis_list.append(float(n_audited))
         max_freeze_list.append(float(max_freeze))
+        alpha_freeze_frac_list.append(float(alpha_freeze_steps / max(1, n_t)))
         q1_max_freeze_list.append(float(max_q1_freeze))
         q1_freeze_frac_list.append(float(q1_freeze_steps / max(1, n_t)))
 
@@ -532,6 +536,7 @@ def run_online_aci_simulation(
         "n_discharges_audited_mean": _ms(aud_dis_list)[0],
         "max_consecutive_freeze_mean": _ms(max_freeze_list)[0],
         "max_consecutive_freeze_sd": _ms(max_freeze_list)[1],
+        "alpha_freeze_frac_mean": _ms(alpha_freeze_frac_list)[0],
         "q1_max_consecutive_freeze_mean": _ms(q1_max_freeze_list)[0],
         "q1_max_consecutive_freeze_sd": _ms(q1_max_freeze_list)[1],
         "q1_freeze_frac_mean": _ms(q1_freeze_frac_list)[0],
@@ -607,6 +612,7 @@ def run_dr_aci_simulation(
     use_online_target_bank: bool = True,
     require_non_degenerate_bank: bool = True,
     stratify_bank: bool = True,
+    stratify_alpha: bool = True,
     min_target_mal_for_bank: int = 20,
     rolling_window: int = 50,
     n_traj_points: int = 12,
@@ -639,12 +645,14 @@ def run_dr_aci_simulation(
     tgt_p = np.clip(target_df["p_mal"].to_numpy(dtype=np.float64), 0.0, 1.0)
     tgt_mal_scores: list[np.ndarray] = []
     tgt_strata: list[str] = []
+    tgt_alpha_strata: list[str] = []
     tgt_qben = np.zeros(n_t, dtype=np.float64)
     for i, r in enumerate(target_df.itertuples(index=False)):
         bk = _stratum(r)
         ms, qb = _get_scores(bk, str(r.modality), str(r.anatomical_domain))
         tgt_mal_scores.append(ms)
         tgt_strata.append(bk if stratify_bank else "__GLOBAL__")
+        tgt_alpha_strata.append(bk if stratify_alpha else "__GLOBAL__")
         tgt_qben[i] = qb
 
     pat_groups: dict[str, list[int]] = {}
@@ -676,7 +684,7 @@ def run_dr_aci_simulation(
         for pid in perm_pats:
             order.extend(pat_groups[pid])
 
-        alpha_t = float(alpha0)
+        alpha_by_b: dict[str, float] = {}
         ref_seq = np.zeros(n_t, dtype=np.int64)
         abst_seq = np.zeros(n_t, dtype=np.int64)
         y_seq = np.zeros(n_t, dtype=np.int64)
@@ -703,6 +711,7 @@ def run_dr_aci_simulation(
                 a_fb = int(aud_seq[fb_t])
                 p_fb = float(p_seq[fb_t])
                 bk_fb = tgt_strata[order[fb_t]]
+                bk_alpha_fb = tgt_alpha_strata[order[fb_t]]
                 delta = 0.0
                 if r_fb == 1:
                     if y_fb == 1:
@@ -718,11 +727,20 @@ def run_dr_aci_simulation(
                         bank_weights_by_b.setdefault(bk_fb, []).append(1.0 / float(audit_rate))
                         bank_q1_cache.pop(bk_fb, None)
                 if delta != 0.0:
-                    alpha_t = float(np.clip(alpha_t + gamma_eff * delta, clip_lower, clip_upper))
-                    bank_q1_cache.clear()
+                    prev_a = alpha_by_b.get(bk_alpha_fb, float(alpha0))
+                    alpha_by_b[bk_alpha_fb] = float(
+                        np.clip(prev_a + gamma_eff * delta, clip_lower, clip_upper)
+                    )
+                    if stratify_alpha and stratify_bank:
+                        bank_q1_cache.pop(bk_fb, None)
+                    else:
+                        bank_q1_cache.clear()
 
-            alpha_seq[t] = alpha_t
-            if alpha_t <= 0.0:
+            bk_cur = tgt_strata[row_i]
+            bk_alpha_cur = tgt_alpha_strata[row_i]
+            alpha_cur = alpha_by_b.get(bk_alpha_cur, float(alpha0))
+            alpha_seq[t] = alpha_cur
+            if alpha_cur <= 0.0:
                 cur_freeze += 1
                 freeze_steps += 1
                 if cur_freeze > max_freeze:
@@ -732,38 +750,37 @@ def run_dr_aci_simulation(
 
             y_val = int(tgt_y[row_i])
             p_val = float(tgt_p[row_i])
-            bk_cur = tgt_strata[row_i]
             cur_scores = bank_scores_by_b.get(bk_cur, [])
             cur_weights = bank_weights_by_b.get(bk_cur, [])
             bank_has_count = use_online_target_bank and len(cur_scores) >= min_target_mal_for_bank
             if require_non_degenerate_bank:
                 # Zero-parameter Vovk / Tibshirani non-degeneracy guard per Mondrian stratum:
-                # weighted quantile avoids guaranteed q_1=1.0 clamping iff p_inf = 1/(sum(w)+1) <= alpha_t
-                # <=> sum(w) >= (1 - alpha_t) / alpha_t.
+                # weighted quantile avoids guaranteed q_1=1.0 clamping iff p_inf = 1/(sum(w)+1) <= alpha_{t,g}
+                # <=> sum(w) >= (1 - alpha_{t,g}) / alpha_{t,g}.
                 bank_ready = (
                     bank_has_count
-                    and (alpha_t > 0.0)
-                    and (float(sum(cur_weights)) >= (1.0 - alpha_t) / alpha_t)
+                    and (alpha_cur > 0.0)
+                    and (float(sum(cur_weights)) >= (1.0 - alpha_cur) / alpha_cur)
                 )
             else:
                 bank_ready = bank_has_count
 
             if bank_ready:
                 bank_steps += 1
-                if alpha_t <= 0.0:
+                if alpha_cur <= 0.0:
                     q1 = 1.0
-                elif bk_cur in bank_q1_cache and bank_q1_cache[bk_cur][0] == alpha_t:
+                elif bk_cur in bank_q1_cache and bank_q1_cache[bk_cur][0] == alpha_cur:
                     q1 = bank_q1_cache[bk_cur][1]
                 else:
                     q1 = weighted_conformal_quantile(
                         np.asarray(cur_scores, dtype=np.float64),
                         np.asarray(cur_weights, dtype=np.float64),
                         1.0,
-                        alpha_t,
+                        alpha_cur,
                     )
-                    bank_q1_cache[bk_cur] = (alpha_t, q1)
+                    bank_q1_cache[bk_cur] = (alpha_cur, q1)
             else:
-                q1 = _q_from_sorted_scores(tgt_mal_scores[row_i], alpha_t)
+                q1 = _q_from_sorted_scores(tgt_mal_scores[row_i], alpha_cur)
 
             if q1 >= 1.0 - 1e-12:
                 cur_q1_freeze += 1
@@ -796,7 +813,9 @@ def run_dr_aci_simulation(
         eff_ref_list.append(float((n_referred + n_audited) / len(y_seq)) if len(y_seq) else 0.0)
         abst_list.append(s["abstention_rate"])
         ref_list.append(s["referral_burden"])
-        alpha_end_list.append(alpha_t)
+        alpha_end_list.append(
+            float(np.mean(list(alpha_by_b.values()))) if alpha_by_b else float(alpha0)
+        )
         obs_ref_list.append(float(n_referred))
         aud_dis_list.append(float(n_audited))
         max_freeze_list.append(float(max_freeze))
@@ -847,6 +866,7 @@ def run_dr_aci_simulation(
         "use_online_target_bank": bool(use_online_target_bank),
         "require_non_degenerate_bank": bool(require_non_degenerate_bank),
         "stratify_bank": bool(stratify_bank),
+        "stratify_alpha": bool(stratify_alpha),
         "min_target_mal_for_bank": int(min_target_mal_for_bank),
         "audit_rate": float(audit_rate),
         "clip_lower": float(clip_lower),
@@ -871,6 +891,7 @@ def run_dr_aci_simulation(
         "n_discharges_audited_mean": _ms(aud_dis_list)[0],
         "max_consecutive_freeze_mean": _ms(max_freeze_list)[0],
         "max_consecutive_freeze_sd": _ms(max_freeze_list)[1],
+        "alpha_freeze_frac_mean": _ms(freeze_frac_list)[0],
         "freeze_frac_mean": _ms(freeze_frac_list)[0],
         "q1_max_consecutive_freeze_mean": _ms(q1_max_freeze_list)[0],
         "q1_max_consecutive_freeze_sd": _ms(q1_max_freeze_list)[1],
